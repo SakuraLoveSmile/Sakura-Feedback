@@ -52,6 +52,8 @@ e2e/flutter_native/out/
 # 已入库的历史截图不受影响（.gitignore 不影响已跟踪文件）；
 # 确有必要入库的个别图用 `git add -f` 显式添加。
 e2e/shots/
+# P3 遮挡测试运行时生成的截图
+/e2e/pages/leaky.png
 
 # 本机 IDE/代理会话数据
 .zcode/
