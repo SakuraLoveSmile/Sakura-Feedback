@@ -1,28 +1,20 @@
-import { Badge, Button, Input, Paper } from "@mantine/core";
 import { useCallback, useEffect, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { ApiError, api, type SessionUser } from "../api.ts";
 import { usePageEdits } from "../page-edits.ts";
 import { Field, InlineError, SectionIcon, SkeletonRows } from "../ui.tsx";
 
-/**
- * T2-A「管理员设置」：修改当前登录管理员自己的用户名与密码。
- * 只作用于当前会话账号；保存成功后服务端撤销该账号全部会话（含当前），
- * 由 App 回到登录页并预填新用户名。
- * 口令只存在于组件内存中：不写入 localStorage / sessionStorage / URL。
- * 错误分级回显：加载失败在页级（可重试）、保存失败贴近提交按钮、
- * 两次新密码不一致贴近「确认新密码」字段。
- */
 export default function SettingsView({ onCredentialsUpdated }: { onCredentialsUpdated: (username: string) => void }) {
   const [savedName, setSavedName] = useState<string | null>(null);
   const [username, setUsername] = useState("");
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
-  /** 页级：加载当前账号失败（带重试）。 */
   const [loadError, setLoadError] = useState<string | null>(null);
-  /** 表单级：保存失败——渲染在表单内、提交按钮上方，修正后直接重试。 */
   const [formError, setFormError] = useState<string | null>(null);
-  /** 字段级：两次新密码不一致——贴近「确认新密码」输入框。 */
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -43,11 +35,11 @@ export default function SettingsView({ onCredentialsUpdated }: { onCredentialsUp
 
   const changed = savedName !== null && (username.trim() !== savedName || Boolean(newPassword));
   usePageEdits(changed || Boolean(currentPassword || confirmPassword), saving);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (saving || !changed) return;
     const nextUsername = username.trim();
-    // 两次新密码不一致：前端拦截，不发请求；错误贴近确认字段。
     if (newPassword !== confirmPassword) {
       setConfirmError("两次输入的新密码不一致");
       setConfirmPassword("");
@@ -65,7 +57,6 @@ export default function SettingsView({ onCredentialsUpdated }: { onCredentialsUp
       onCredentialsUpdated(nextUsername === "" ? username : nextUsername);
     } catch (err) {
       setFormError(err instanceof ApiError ? err.message : "保存失败");
-      // 失败时清空密码字段、保留用户名草稿（便于只修正密码重试）。
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -75,42 +66,45 @@ export default function SettingsView({ onCredentialsUpdated }: { onCredentialsUp
   }
 
   return (
-    <div className="settings-page">
-      <div className="page-header">
-        <div>
-          <h1>管理员设置</h1>
-          <div className="sub">管理当前管理员的登录身份和密码。</div>
-        </div>
+    <div className="settings-page space-y-5">
+      <div>
+        <h1 className="text-xl font-semibold tracking-tight text-foreground">管理员设置</h1>
+        <p className="mt-1 text-[13px] text-muted-foreground">管理当前管理员的登录身份和密码。</p>
       </div>
+
       {loadError && <InlineError message={loadError} onRetry={() => void load()} />}
 
       {savedName === null ? (
         loadError ? null : (
-          <Paper withBorder p="lg" className="card">
-            <SkeletonRows rows={3} />
-          </Paper>
+          <Card>
+            <CardContent className="pt-4">
+              <SkeletonRows rows={3} />
+            </CardContent>
+          </Card>
         )
       ) : (
-        <form className="settings-grid" onSubmit={submit}>
-          <Paper withBorder p="lg" className="card settings-card">
-            <div className="profile-top">
-              <span className="profile-avatar" aria-hidden="true">
-                {savedName.slice(0, 1).toUpperCase()}
-              </span>
-              <div className="profile-text">
-                <b>{savedName}</b>
-                <span className="muted small">管理员 · 当前登录</span>
+        <form className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2" onSubmit={submit}>
+          <Card>
+            <CardHeader>
+              <div className="flex items-center gap-3 pb-3 border-b border-border">
+                <span
+                  className="grid size-10 shrink-0 place-items-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
+                  aria-hidden="true"
+                >
+                  {savedName.slice(0, 1).toUpperCase()}
+                </span>
+                <div className="profile-text min-w-0 flex-1">
+                  <b className="block truncate text-sm font-semibold text-foreground">{savedName}</b>
+                  <span className="text-xs text-muted-foreground">管理员 · 当前登录</span>
+                </div>
+                <Badge tone="ok">会话正常</Badge>
               </div>
-              <Badge component="span" variant="light" radius="sm" color="teal" className="tag archived">
-                会话正常
-              </Badge>
-            </div>
-            <div className="form-section">
-              <h3 className="form-section-title">登录身份</h3>
+              <CardTitle className="pt-2">登录身份</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
               <Field id="me-username" label="用户名" hint="1..100 字符。">
                 {(ctl) => (
                   <Input
-                    error={ctl["aria-invalid"]}
                     {...ctl}
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
@@ -124,7 +118,6 @@ export default function SettingsView({ onCredentialsUpdated }: { onCredentialsUp
               <Field id="me-current" label="当前密码" hint="必须输入当前密码才能保存。">
                 {(ctl) => (
                   <Input
-                    error={ctl["aria-invalid"]}
                     {...ctl}
                     type="password"
                     value={currentPassword}
@@ -135,20 +128,21 @@ export default function SettingsView({ onCredentialsUpdated }: { onCredentialsUp
                   />
                 )}
               </Field>
-            </div>
-          </Paper>
+            </CardContent>
+          </Card>
 
-          <Paper withBorder p="lg" className="card settings-card">
-            <div className="form-section">
-              <h3 className="form-section-title">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center">
                 <SectionIcon name="key" />
                 更换密码
-              </h3>
-              <p className="form-section-desc">新密码 8..200 字符，首尾空格也算字符；两个字段都留空则只改用户名。</p>
+              </CardTitle>
+              <CardDescription>新密码 8..200 字符，首尾空格也算字符；两个字段都留空则只改用户名。</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
               <Field id="me-new" label="新密码（留空表示只改用户名）">
                 {(ctl) => (
                   <Input
-                    error={ctl["aria-invalid"]}
                     {...ctl}
                     type="password"
                     value={newPassword}
@@ -165,7 +159,6 @@ export default function SettingsView({ onCredentialsUpdated }: { onCredentialsUp
               <Field id="me-confirm" label="确认新密码" error={confirmError}>
                 {(ctl) => (
                   <Input
-                    error={ctl["aria-invalid"]}
                     {...ctl}
                     type="password"
                     value={confirmPassword}
@@ -179,26 +172,25 @@ export default function SettingsView({ onCredentialsUpdated }: { onCredentialsUp
                   />
                 )}
               </Field>
-            </div>
 
-            {/* 保存失败贴近提交按钮：修正后直接再点保存即重试 */}
-            {formError && <InlineError message={formError} />}
-            <div className="form-actions">
-              <Button
-                variant="filled"
-                className="btn primary"
-                type="submit"
-                disabled={saving || !changed || !currentPassword || !username.trim()}
-                title={saving ? "正在保存…" : undefined}
-                aria-busy={saving}
-              >
-                {saving ? "保存中…" : "保存"}
-              </Button>
-              <p className="save-hint">
-                {changed ? "保存成功后，需在所有设备上重新登录。" : "修改用户名或密码后可保存。"}
-              </p>
-            </div>
-          </Paper>
+              {formError && <InlineError message={formError} />}
+
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <Button
+                  variant="default"
+                  type="submit"
+                  disabled={saving || !changed || !currentPassword || !username.trim()}
+                  title={saving ? "正在保存…" : undefined}
+                  aria-busy={saving}
+                >
+                  {saving ? "保存中…" : "保存"}
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  {changed ? "保存成功后，需在所有设备上重新登录。" : "修改用户名或密码后可保存。"}
+                </span>
+              </div>
+            </CardContent>
+          </Card>
         </form>
       )}
     </div>

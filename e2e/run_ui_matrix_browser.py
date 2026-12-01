@@ -42,17 +42,20 @@ ADMIN_USER, ADMIN_PASS = "admin", "matrix-pass-e2e-1"
 USER_NAME, USER_PASS = "matrix-user", "matrix-user-pass-1"
 SEED_APP_ID, SEED_APP_NAME = "com.matrix.e2e", "矩阵夹具软件"
 
-# 四档验收视口 + 600–767 抽屉全屏敏感档 + 两组 200% 缩放等效（CSS 视口减半）
+# 四档验收视口 + 320px/1024px/1280px 扩展视口 + 600–767 抽屉全屏敏感档 + 两组 200% 缩放等效（CSS 视口减半）
 VIEWPORTS = [
+    ("320x640", 320, 640),
     ("390x844", 390, 844),
     ("700x900", 700, 900),
     ("768x1024", 768, 1024),
+    ("1024x768", 1024, 768),
+    ("1280x800", 1280, 800),
     ("1440x900", 1440, 900),
     ("1920x1080", 1920, 1080),
     ("zoom200-1440x900", 720, 450),
     ("zoom200-1920x1080", 960, 540),
 ]
-PAGES = ["feedbacks", "apps", "accounts", "connections", "sessions", "settings", "system-update"]
+PAGES = ["feedbacks", "apps", "changelog", "accounts", "connections", "sessions", "settings", "system-update"]
 
 results: list[dict] = []
 

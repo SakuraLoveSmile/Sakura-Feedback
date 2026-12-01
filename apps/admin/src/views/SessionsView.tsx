@@ -1,19 +1,26 @@
-import { Badge, Button, NativeSelect, Paper, Table } from "@mantine/core";
+import { Clock, KeyRound, Link2, RefreshCw } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { cn } from "@/lib/utils";
 import { ApiError, api, type SessionItem } from "../api.ts";
 import {
   ConfirmDialog,
   EmptyState,
-  Icon,
   InlineError,
   ListSearch,
+  OptionSelect,
   SectionIcon,
   SkeletonRows,
+  useMinWidth,
   useToast,
 } from "../ui.tsx";
 
 export default function SessionsView() {
   const toast = useToast();
+  const isMd = useMinWidth(768);
   const [query, setQuery] = useState("");
   const [kind, setKind] = useState("");
   const [revoking, setRevoking] = useState(false);
@@ -67,7 +74,6 @@ export default function SessionsView() {
   }
 
   const current = sessions?.find((s) => s.current) ?? null;
-
   const shown = (sessions ?? []).filter(
     (s) =>
       (!kind || s.kind === kind) &&
@@ -75,38 +81,43 @@ export default function SessionsView() {
   );
   const otherCount = sessions?.filter((s) => !s.current).length ?? 0;
   const target = sessions?.find((s) => s.id === revokeTarget);
+
   return (
-    <div className="sessions-page">
-      <div className="page-header">
+    <div className="sessions-page space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1>会话</h1>
-          <div className="sub">当前登录的浏览器会话与客户端令牌；撤销后对应客户端需重新登录，当前会话始终保留。</div>
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">会话</h1>
+          <p className="mt-1 text-[13px] text-muted-foreground">
+            当前登录的浏览器会话与客户端令牌；撤销后对应客户端需重新登录，当前会话始终保留。
+          </p>
         </div>
-        <div className="btn-row">
-          <Button type="button" className="btn" onClick={() => void load()}>
-            <Icon name="refresh" size={16} />
-            刷新
-          </Button>
-        </div>
+        <Button type="button" onClick={() => void load()}>
+          <RefreshCw className="size-3.5" />
+          刷新
+        </Button>
       </div>
+
       {error && <InlineError message={error} onRetry={() => void load()} />}
 
-      <div className="sessions-grid">
-        <div className="sessions-list">
+      <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0 space-y-3">
           {sessions && sessions.length > 0 && (
-            <div className="directory-toolbar">
-              <ListSearch label="搜索设备或会话名称" value={query} onChange={setQuery} />
-              <NativeSelect aria-label="会话类型筛选" value={kind} onChange={(e) => setKind(e.target.value)}>
-                <option value="">全部类型</option>
-                {Array.from(new Set(sessions.map((s) => s.kind))).map((k) => (
-                  <option key={k} value={k}>
-                    {kindLabel(k)}
-                  </option>
-                ))}
-              </NativeSelect>
+            <div className="flex flex-wrap items-center gap-2">
+              <ListSearch label="搜索设备或会话名称" value={query} onChange={setQuery} className="max-w-sm" />
+              <OptionSelect
+                ariaLabel="会话类型筛选"
+                value={kind}
+                onValueChange={setKind}
+                className="w-[150px]"
+                options={[
+                  { value: "", label: "全部类型" },
+                  ...Array.from(new Set(sessions.map((s) => s.kind))).map((k) => ({ value: k, label: kindLabel(k) })),
+                ]}
+              />
             </div>
           )}
-          <div className="table-wrap">
+
+          <Card className="overflow-hidden">
             {sessions === null && error ? (
               <EmptyState title="会话列表未加载" hint="点击上方的重试按钮重新读取会话。" />
             ) : sessions === null ? (
@@ -116,7 +127,7 @@ export default function SessionsView() {
                 title="没有会话"
                 hint="在其他浏览器或客户端登录后，会话会自动出现在这里。"
                 action={
-                  <Button size="xs" type="button" className="btn sm" onClick={() => void load()}>
+                  <Button size="sm" type="button" onClick={() => void load()}>
                     刷新
                   </Button>
                 }
@@ -127,7 +138,6 @@ export default function SessionsView() {
                 action={
                   <Button
                     type="button"
-                    className="btn"
                     onClick={() => {
                       setKind("");
                       setQuery("");
@@ -137,30 +147,30 @@ export default function SessionsView() {
                   </Button>
                 }
               />
-            ) : (
-              <Table className="session-table directory-table sessions-directory">
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>设备 / 标签</Table.Th>
-                    <Table.Th>类型</Table.Th>
-                    <Table.Th>最近使用</Table.Th>
-                    <Table.Th>过期</Table.Th>
-                    <Table.Th className="col-action">操作</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
+            ) : isMd ? (
+              <Table className="session-table directory-table">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>设备 / 标签</TableHead>
+                    <TableHead>类型</TableHead>
+                    <TableHead>最近使用</TableHead>
+                    <TableHead>过期</TableHead>
+                    <TableHead className="text-right">操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {shown.map((s) => (
-                    <Table.Tr key={s.id} className={s.current ? "current" : undefined}>
-                      <Table.Td>
-                        <span className="session-name">
-                          <span className={`session-icon tone-${s.kind}`} aria-hidden="true">
+                    <TableRow key={s.id} className={cn(s.current && "current bg-primary/[0.04]")}>
+                      <TableCell>
+                        <span className="inline-flex items-center gap-2 font-medium text-foreground">
+                          <span className="grid size-7 place-items-center rounded-md border border-border bg-muted/50 text-muted-foreground">
                             {kindIcon(s.kind)}
                           </span>
-                          <span className="session-label">{s.clientLabel || kindLabel(s.kind)}</span>
+                          <span className="truncate">{s.clientLabel || kindLabel(s.kind)}</span>
                         </span>
-                      </Table.Td>
-                      <Table.Td data-label="类型">{kindLabel(s.kind)}</Table.Td>
-                      <Table.Td data-label="最近使用" className="muted tnum">
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">{kindLabel(s.kind)}</TableCell>
+                      <TableCell className="tnum text-xs text-muted-foreground">
                         {s.lastUsedAt ? (
                           <time dateTime={s.lastUsedAt} title={new Date(s.lastUsedAt).toLocaleString()}>
                             {relTime(s.lastUsedAt)}
@@ -168,24 +178,20 @@ export default function SessionsView() {
                         ) : (
                           "—"
                         )}
-                      </Table.Td>
-                      <Table.Td data-label="过期时间" className="muted tnum">
+                      </TableCell>
+                      <TableCell className="tnum text-xs text-muted-foreground">
                         <time dateTime={s.expiresAt} title={new Date(s.expiresAt).toLocaleString()}>
                           {relTime(s.expiresAt)}
                         </time>
-                      </Table.Td>
-                      <Table.Td className="col-action">
+                      </TableCell>
+                      <TableCell className="text-right">
                         {s.current ? (
-                          <Badge component="span" variant="light" radius="sm" color="blue" className="tag tone-info">
-                            当前
-                          </Badge>
+                          <Badge tone="info">当前</Badge>
                         ) : (
                           <Button
-                            variant="light"
-                            color="red"
-                            size="xs"
+                            variant="dangerOutline"
+                            size="sm"
                             type="button"
-                            className="btn sm danger"
                             title="撤销该会话后，对应客户端需要重新登录"
                             disabled={revoking}
                             onClick={() => setRevokeTarget(s.id)}
@@ -193,63 +199,104 @@ export default function SessionsView() {
                             撤销
                           </Button>
                         )}
-                      </Table.Td>
-                    </Table.Tr>
+                      </TableCell>
+                    </TableRow>
                   ))}
-                </Table.Tbody>
+                </TableBody>
               </Table>
-            )}
-          </div>
-        </div>
-        <div className="sessions-side">
-          {current && (
-            <Paper withBorder p="lg" className="card session-current-card">
-              <h2 className="session-current-title">
-                <SectionIcon name="clock" />
-                当前会话
-              </h2>
-              <div className="session-name">
-                <span className={`session-icon tone-${current.kind}`} aria-hidden="true">
-                  {kindIcon(current.kind)}
-                </span>
-                <div className="session-current-text">
-                  <b>{current.clientLabel ?? kindLabel(current.kind)}</b>
-                  <div className="muted small">这是你正在使用的会话</div>
-                </div>
+            ) : (
+              <div className="divide-y divide-border">
+                {shown.map((s) => (
+                  <div key={s.id} className={cn("space-y-2.5 p-3.5", s.current && "bg-primary/[0.04]")}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="grid size-7 shrink-0 place-items-center rounded-md border border-border bg-muted/50 text-muted-foreground">
+                          {kindIcon(s.kind)}
+                        </span>
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {s.clientLabel || kindLabel(s.kind)}
+                        </span>
+                      </div>
+                      {s.current ? (
+                        <Badge tone="info">当前</Badge>
+                      ) : (
+                        <Button
+                          variant="dangerOutline"
+                          size="sm"
+                          type="button"
+                          disabled={revoking}
+                          onClick={() => setRevokeTarget(s.id)}
+                        >
+                          撤销
+                        </Button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
+                      <div>类型：{kindLabel(s.kind)}</div>
+                      <div className="tnum">最近：{s.lastUsedAt ? relTime(s.lastUsedAt) : "—"}</div>
+                      <div className="tnum col-span-2">过期：{relTime(s.expiresAt)}</div>
+                    </div>
+                  </div>
+                ))}
               </div>
-              <dl className="kv session-kv">
-                <dt>创建时间</dt>
-                <dd>{new Date(current.createdAt).toLocaleString()}</dd>
-                <dt>最近使用</dt>
-                <dd>{current.lastUsedAt ? new Date(current.lastUsedAt).toLocaleString() : "—"}</dd>
-                <dt>过期时间</dt>
-                <dd>{new Date(current.expiresAt).toLocaleString()}</dd>
-              </dl>
-            </Paper>
+            )}
+          </Card>
+        </div>
+
+        <div className="space-y-4">
+          {current && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center">
+                  <SectionIcon name="clock" />
+                  当前会话
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="flex items-center gap-2.5">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted/50 text-muted-foreground">
+                    {kindIcon(current.kind)}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-foreground">
+                      {current.clientLabel ?? kindLabel(current.kind)}
+                    </div>
+                    <div className="text-xs text-muted-foreground">这是你正在使用的会话</div>
+                  </div>
+                </div>
+                <dl className="grid grid-cols-[72px_1fr] gap-y-1.5 text-xs">
+                  <dt className="text-muted-foreground">创建时间</dt>
+                  <dd className="tnum text-foreground">{new Date(current.createdAt).toLocaleString()}</dd>
+                  <dt className="text-muted-foreground">最近使用</dt>
+                  <dd className="tnum text-foreground">
+                    {current.lastUsedAt ? new Date(current.lastUsedAt).toLocaleString() : "—"}
+                  </dd>
+                  <dt className="text-muted-foreground">过期时间</dt>
+                  <dd className="tnum text-foreground">{new Date(current.expiresAt).toLocaleString()}</dd>
+                </dl>
+              </CardContent>
+            </Card>
           )}
 
-          {/* 危险操作独立分区：与常规列表/刷新分开，进入即知影响范围，执行仍走二次确认。 */}
-          <div className="danger-zone">
-            <div className="danger-zone-head">
-              <h2>危险操作</h2>
-              <Badge component="span" variant="light" radius="sm" color="red" className="tag tone-err">
-                需二次确认
-              </Badge>
-            </div>
-            <p>
-              撤销除当前会话外的全部浏览器会话与客户端令牌：相关客户端需重新登录，且此操作不可撤销。当前会话不受影响。
-            </p>
-            <Button
-              variant="light"
-              color="red"
-              type="button"
-              className="btn danger"
-              disabled={revoking || !otherCount}
-              onClick={() => setRevokeAllAsk(true)}
-            >
-              撤销其它全部会话
-            </Button>
-          </div>
+          <Card className="border-[var(--tone-err-border)] bg-[var(--tone-err-bg)]/40">
+            <CardHeader className="flex-row items-center justify-between space-y-0">
+              <CardTitle className="text-[var(--tone-err-text)]">危险操作</CardTitle>
+              <Badge tone="err">需二次确认</Badge>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-xs leading-5 text-muted-foreground">
+                撤销除当前会话外的全部浏览器会话与客户端令牌：相关客户端需重新登录，且此操作不可撤销。当前会话不受影响。
+              </p>
+              <Button
+                variant="dangerOutline"
+                type="button"
+                disabled={revoking || !otherCount}
+                onClick={() => setRevokeAllAsk(true)}
+              >
+                撤销其它全部会话
+              </Button>
+            </CardContent>
+          </Card>
         </div>
       </div>
 
@@ -291,12 +338,11 @@ function kindLabel(k: string): string {
 }
 
 function kindIcon(k: string): ReactNode {
-  if (k === "client") return <Icon name="key" size={16} />;
-  if (k === "handshake") return <Icon name="clock" size={16} />;
-  return <Icon name="link" size={16} />;
+  if (k === "client") return <KeyRound className="size-3.5" />;
+  if (k === "handshake") return <Clock className="size-3.5" />;
+  return <Link2 className="size-3.5" />;
 }
 
-/** 相对时间：过去「N 前」、未来「N 后」；完整时间由 title 提供。 */
 function relTime(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
