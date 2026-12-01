@@ -1,22 +1,34 @@
-import { Badge, Button, NativeSelect, Textarea } from "@mantine/core";
-/**
- * 反馈详情抽屉（T5 固定内容顺序，优先展示阅读主体）：
- * 1. 标题 + 工单状态（主标签）、Kaneo 入口（头部）
- * 2. 原始反馈正文 + 图片（尺寸、「局部截图／已编辑」类标记，历史单图兼容）
- * 3. 工单状态与基本信息（工单状态主标签；处理状态降为灰度辅助；处理说明、软件/账号/时间/ID）
- * 4. Issue 对话记录与回复区（「回复」保持当前状态 /「回复并解决」置为已解决，共用同一输入框）
- * 5. Kaneo 撤销任务审计（保留既有任务、链接与历史，回复不删除也不重复创建任务）
- * 6. 恢复动作与回收站只读提示（异常与可用恢复入口保持可见）
- * 7. 默认折叠（.section-fold）：AI 整理、分类与同步目标、日志（摘要，展开看文件与内容）、技术信息
- *
- * 未保存的分类修改与未发送回复在关闭抽屉时提示放弃；轮询刷新不覆盖正在编辑的草稿与回复输入
- * （分类仅在 classification.version 变化时回写；对话仅在 dialogueVersion 变化时重取，
- *  5 秒原位刷新不打断输入、不清空草稿、不强制滚动）。
- * v12：标记已解决必须填写处理说明（1..2000 字符），走独立弹窗提交；
- * Kaneo 撤销任务区保留审计展示（含 cancelled 状态）。
- */
-
-import { type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import {
+  Archive,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  FileText,
+  Image as ImageIcon,
+  MessageSquare,
+  Play,
+  RotateCcw,
+  Trash2,
+  X,
+} from "lucide-react";
+import { type ReactNode, type Ref, useCallback, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import { ImageLightboxModal, type LightboxItem } from "@/components/ImageLightboxModal";
+import { LogPreviewModal } from "@/components/LogPreviewModal";
+import { ReplyTemplatePopover } from "@/components/ReplyTemplatePopover";
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { readAutoAdvanceTriage, writeAutoAdvanceTriage } from "@/lib/admin-preferences";
+import { cn } from "@/lib/utils";
 import {
   ApiError,
   type AppItem,
@@ -28,14 +40,13 @@ import {
   type FeedbackImageMeta,
   ISSUE_STATUS_LABELS,
   type IssueStatus,
-  issueColor,
   type KaneoCancellationTask,
   type LifecycleAction,
   STATUS_LABELS,
   syncFeedbackKaneoStatus,
 } from "../api.ts";
 import { usePageEdits } from "../page-edits.ts";
-import { ConfirmDialog, Drawer, EmptyState, Icon, InlineError, Modal, SkeletonRows, useToast } from "../ui.tsx";
+import { ConfirmDialog, EmptyState, InlineError, Modal, OptionSelect, SkeletonRows, useToast } from "../ui.tsx";
 
 const SECTION_LABELS: Record<string, string> = {
   experience: "使用体验",
@@ -59,22 +70,20 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** v12 处理说明长度限制（与服务端一致）。 */
-const RESOLUTION_NOTE_MAX = 2000;
-
-/** 灯箱条目：统一的查看目标（初始反馈图片 / 消息图片附件）。 */
-interface LightboxItem {
-  url: string;
-  title: string;
-  meta?: string;
+export function issueTone(s?: IssueStatus): "warn" | "ok" | "info" | "neutral" {
+  if (s === "waiting_admin") return "warn";
+  if (s === "resolved") return "ok";
+  if (s === "waiting_user") return "info";
+  return "neutral";
 }
+
+const RESOLUTION_NOTE_MAX = 2000;
 
 interface LightboxState {
   items: LightboxItem[];
   index: number;
 }
 
-/** 初始反馈图片的展示来源标记（服务端 capture/manual/edited；历史客户端 auto/screenshot 兼容）。 */
 function imageSourceLabel(source: FeedbackImageMeta["source"]): string | null {
   if (source === "capture" || source === "auto") return "自动截图";
   if (source === "manual") return "手动添加";
@@ -83,11 +92,6 @@ function imageSourceLabel(source: FeedbackImageMeta["source"]): string | null {
   return null;
 }
 
-/**
- * 「局部截图」标记：按每张图片自己的 capture.region 判断（0..1 归一化、相对原始捕获视口，
- * 缺省=整窗）。无 capture 或无 region 的图片（手动添加/已编辑图）不显示该标记；
- * 旧服务无 images 字段时走 screenshot 回退分支，另行用顶层 screenshot.capture.region 判定。
- */
 function imageMarks(img: FeedbackImageMeta): string | null {
   return img.capture?.region ? "局部截图" : null;
 }
@@ -101,13 +105,148 @@ const CANCEL_STATUS_LABELS: Record<KaneoCancellationTask["status"], string> = {
   cancelled: "已停止派发",
 };
 
-/** 需要人工核对/重试的撤销状态（v12 起不再派发新任务，仅存量 uncertain/failed 可重试）。 */
 const CANCEL_ACTIONABLE = new Set<KaneoCancellationTask["status"]>(["uncertain", "failed"]);
-/** 警示外观的撤销状态。 */
 const CANCEL_ALERT = new Set<KaneoCancellationTask["status"]>(["uncertain", "failed", "pending", "processing"]);
 
 export interface FeedbackDrawerHandle {
   requestSwitch: (openNext: () => void) => void;
+}
+
+interface TriageNavProps {
+  positionLabel?: string;
+  hasPrev?: boolean;
+  hasNext?: boolean;
+  onPrev?: () => void;
+  onNext?: () => void;
+}
+
+function DrawerShell({
+  inline,
+  title,
+  onClose,
+  triageNav,
+  autoAdvance,
+  onToggleAutoAdvance,
+  footer,
+  children,
+}: {
+  inline: boolean;
+  title: ReactNode;
+  onClose: () => void;
+  triageNav?: TriageNavProps;
+  autoAdvance?: boolean;
+  onToggleAutoAdvance?: () => void;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const headingId = useId();
+  const navControls = triageNav?.positionLabel ? (
+    <div className="flex shrink-0 items-center gap-1">
+      <span className="tnum hidden px-1 text-[11px] text-muted-foreground sm:inline">{triageNav.positionLabel}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="iconSm"
+        aria-label="上一条反馈"
+        title="上一条反馈 (K)"
+        disabled={!triageNav.hasPrev}
+        onClick={triageNav.onPrev}
+      >
+        <ChevronLeft className="size-4" />
+      </Button>
+      <Button
+        type="button"
+        variant="ghost"
+        size="iconSm"
+        aria-label="下一条反馈"
+        title="下一条反馈 (J)"
+        disabled={!triageNav.hasNext}
+        onClick={triageNav.onNext}
+      >
+        <ChevronRight className="size-4" />
+      </Button>
+      {onToggleAutoAdvance && (
+        <Button
+          type="button"
+          size="sm"
+          variant={autoAdvance ? "secondary" : "ghost"}
+          aria-pressed={autoAdvance}
+          title="发送回复或标记解决后自动切换到下一条反馈"
+          onClick={onToggleAutoAdvance}
+          className="hidden h-7 px-2 text-[11px] sm:inline-flex"
+        >
+          自动下一条
+        </Button>
+      )}
+    </div>
+  ) : null;
+
+  useEffect(() => {
+    if (!inline) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (document.querySelector(".overlay, .more-menu-pop, [data-radix-popper-content-wrapper]")) return;
+      onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [inline, onClose]);
+
+  if (inline) {
+    return (
+      <aside
+        className="drawer inline flex h-full flex-col overflow-hidden rounded-lg border border-border bg-card shadow-2xs"
+        aria-labelledby={headingId}
+      >
+        <div className="drawer-head flex shrink-0 items-start justify-between gap-2 border-b border-border px-4 py-3">
+          <h2 id={headingId} className="min-w-0 flex-1 text-sm font-semibold leading-5 text-foreground">
+            {title}
+          </h2>
+          <div className="flex shrink-0 items-center gap-1">
+            {navControls}
+            <Button type="button" variant="ghost" size="iconSm" onClick={onClose} aria-label="关闭">
+              <X className="size-4" />
+            </Button>
+          </div>
+        </div>
+        <div className="drawer-body flex-1 overflow-y-auto px-4 py-3.5">{children}</div>
+        {footer && (
+          <div className="drawer-foot flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-card px-4 py-2.5">
+            {footer}
+          </div>
+        )}
+      </aside>
+    );
+  }
+
+  return (
+    <Sheet open onOpenChange={(open) => !open && onClose()}>
+      <SheetContent
+        side="right"
+        showCloseButton={false}
+        className="drawer flex w-full flex-col p-0 md:max-w-[600px]"
+        onEscapeKeyDown={(e) => {
+          if (document.querySelector(".overlay, .more-menu-pop")) e.preventDefault();
+        }}
+      >
+        <SheetHeader className="drawer-head flex flex-row items-start justify-between gap-2 px-4 py-3 pr-4">
+          <SheetTitle className="min-w-0 flex-1 text-sm font-semibold leading-5">{title}</SheetTitle>
+          <div className="flex shrink-0 items-center gap-1">
+            {navControls}
+            <Button type="button" variant="ghost" size="iconSm" onClick={onClose} aria-label="关闭">
+              <X className="size-4" />
+            </Button>
+          </div>
+        </SheetHeader>
+        <div className="drawer-body flex-1 overflow-y-auto px-4 py-3.5">{children}</div>
+        {footer && (
+          <div className="drawer-foot flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-card px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+            {footer}
+          </div>
+        )}
+      </SheetContent>
+    </Sheet>
+  );
 }
 
 export default function FeedbackDrawer({
@@ -119,30 +258,29 @@ export default function FeedbackDrawer({
   onTrash,
   onPurge,
   onChanged,
+  triageNav,
   inline = false,
 }: {
   ref: Ref<FeedbackDrawerHandle>;
   detail: FeedbackDetail | "loading" | "purged" | "error" | null;
   onClose: () => void;
-  /** 详情拉取失败（非 410）时由父级重新请求。 */
   onRetry: () => void;
-  /** 单条生命周期动作（走父级批量入口，含刷新与通知）。 */
   onAction: (action: LifecycleAction, id: string) => Promise<boolean>;
   onTrash: (d: FeedbackDetail) => void;
   onPurge: (d: FeedbackDetail) => void;
-  /** 分类/恢复等操作完成后由父级刷新详情与列表。 */
   onChanged: () => void;
-  /** 宽屏分栏：内联为页面右栏；窄屏保持遮罩抽屉。 */
+  triageNav?: TriageNavProps;
   inline?: boolean;
 }) {
   const toast = useToast();
+  const [activeTab, setActiveTab] = useState<"main" | "classify">("main");
+  const [autoAdvance, setAutoAdvance] = useState(readAutoAdvanceTriage);
   const [classifyDirty, setClassifyDirty] = useState(false);
   const [pendingLeave, setPendingLeave] = useState<{ next: () => void; switching: boolean } | null>(null);
   const [lightbox, setLightbox] = useState<LightboxState | null>(null);
   const [logPreview, setLogPreview] = useState<{ id: string; name: string; text: string } | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
 
-  // 对话数据与回复状态
   const [dialogue, setDialogue] = useState<FeedbackDialogueResponse | null>(null);
   const [dialogueLoading, setDialogueLoading] = useState(false);
   const [dialogueError, setDialogueError] = useState<string | null>(null);
@@ -150,31 +288,26 @@ export default function FeedbackDrawer({
   const [replyText, setReplyText] = useState("");
   const [replySubmitting, setReplySubmitting] = useState(false);
   const [statusUpdating, setStatusUpdating] = useState(false);
-  /** 读取 Kaneo 任务当前列的进行中文案（单条同步）。 */
   const [kaneoSyncBusy, setKaneoSyncBusy] = useState(false);
   const [retryingCancel, setRetryingCancel] = useState(false);
-  /** 「标记已解决」弹窗：status=仅改状态（issue-status 接口）；message=回复并解决（messages 接口）。 */
   const [resolveModal, setResolveModal] = useState<{ kind: "status" | "message" } | null>(null);
   const [resolveNote, setResolveNote] = useState("");
   const [resolveSubmitting, setResolveSubmitting] = useState(false);
 
-  /**
-   * 对话重取守卫：记录已加载对话的 {id, dialogueVersion}。5 秒轮询刷新 detail 对象时
-   * 版本未变就不重取——对话区不闪烁、不打断输入、不引起滚动位移；出现新消息/状态变更
-   * （版本变化）或上次加载失败（守卫重置）时才重新拉取。
-   */
   const dialogueKeyRef = useRef<{ id: string; version: number } | null>(null);
   const dialogueRequestRef = useRef(0);
   const dialogueIdRef = useRef<string | null>(null);
   const activeDetailId = detail && typeof detail === "object" ? detail.id : null;
 
-  // 对象切换、详情不可用或卸载后，旧请求不能再更新内容、错误或已读状态。
   useEffect(() => {
     dialogueIdRef.current = activeDetailId;
     dialogueKeyRef.current = null;
     setDialogue(null);
     setDialogueError(null);
     setDialogueLoading(false);
+    setActiveTab("main");
+    setLightbox(null);
+    setLogPreview(null);
     return () => {
       dialogueIdRef.current = null;
       dialogueRequestRef.current += 1;
@@ -192,14 +325,13 @@ export default function FeedbackDrawer({
       dialogueKeyRef.current = { id: fid, version: data.feedback.dialogueVersion ?? 0 };
       setDialogue(data);
       setDialogueError(null);
-      // 如果有未读消息，自动上报已读
       const maxSeq = data.messages.length > 0 ? Math.max(...data.messages.map((m) => m.seq)) : 0;
       if (maxSeq > data.lastReadSeq) {
         api.post(`/api/admin/feedback/${fid}/read`, { lastReadSeq: maxSeq }).catch(() => undefined);
       }
     } catch (err) {
       if (!isCurrent()) return;
-      dialogueKeyRef.current = null; // 失败不锁定守卫：下一次轮询/刷新自动重试
+      dialogueKeyRef.current = null;
       setDialogueError(err instanceof ApiError ? `对话记录加载失败：${err.message}` : "对话记录加载失败，请重试。");
     } finally {
       if (isCurrent()) setDialogueLoading(false);
@@ -210,11 +342,19 @@ export default function FeedbackDrawer({
     if (detail && typeof detail === "object") {
       const key = { id: detail.id, version: detail.dialogueVersion ?? 0 };
       const last = dialogueKeyRef.current;
-      if (last && last.id === key.id && last.version === key.version) return; // 版本未变：原位保留
+      if (last && last.id === key.id && last.version === key.version) return;
       dialogueKeyRef.current = key;
       void loadDialogue(detail.id);
     }
   }, [detail, loadDialogue]);
+
+  const toggleAutoAdvance = useCallback(() => {
+    setAutoAdvance((prev) => {
+      const next = !prev;
+      writeAutoAdvanceTriage(next);
+      return next;
+    });
+  }, []);
 
   const dialogueBusy = replySubmitting || statusUpdating || resolveSubmitting || kaneoSyncBusy;
   usePageEdits(Boolean(replyText.trim()) || classifyDirty, dialogueBusy);
@@ -255,7 +395,6 @@ export default function FeedbackDrawer({
     />
   ) : null;
 
-  /** 处理类操作（重试/恢复/核对）：错误内联展示，成功后由父级刷新。 */
   const runOp = useCallback(
     async (fn: () => Promise<unknown>): Promise<boolean> => {
       setActionErr(null);
@@ -273,34 +412,34 @@ export default function FeedbackDrawer({
 
   if (detail === "loading" || detail === null) {
     return (
-      <Drawer title="反馈详情" onClose={requestClose} inline={inline}>
+      <DrawerShell inline={inline} title="反馈详情" onClose={requestClose} triageNav={triageNav}>
         <SkeletonRows rows={8} />
         {discardDialog}
-      </Drawer>
+      </DrawerShell>
     );
   }
   if (detail === "purged") {
     return (
-      <Drawer title="反馈详情" onClose={requestClose} inline={inline}>
+      <DrawerShell inline={inline} title="反馈详情" onClose={requestClose} triageNav={triageNav}>
         <EmptyState title="该反馈已被彻底删除" hint="记录及其附件已清理，仅保留最小删除凭据。" />
         {discardDialog}
-      </Drawer>
+      </DrawerShell>
     );
   }
   if (detail === "error") {
     return (
-      <Drawer title="反馈详情" onClose={requestClose} inline={inline}>
+      <DrawerShell inline={inline} title="反馈详情" onClose={requestClose} triageNav={triageNav}>
         <EmptyState
           title="详情加载失败"
           hint="网络或服务暂时不可用，可重试。"
           action={
-            <Button variant="filled" type="button" className="btn primary" onClick={onRetry}>
+            <Button variant="default" type="button" onClick={onRetry}>
               重试
             </Button>
           }
         />
         {discardDialog}
-      </Drawer>
+      </DrawerShell>
     );
   }
 
@@ -308,14 +447,8 @@ export default function FeedbackDrawer({
   const available = new Set(detail.availableActions ?? []);
   const rev = detail.recovery?.revision;
   const fid = detail.id;
-  /** 收窄后的详情别名：内部 async 闭包里 prop 收窄不生效，统一经 d 访问。 */
   const d: FeedbackDetail = detail;
 
-  /**
-   * v12 有序图片列表：详情接口优先，对话接口兜底；历史单图记录服务端兼容读取后
-   * 同样出现在列表中。若旧服务未实现 images（缺失或为空）但仍有截图元数据，
-   * 回退到旧 screenshot 端点渲染，保证历史单图可见。
-   */
   const imageMetas: FeedbackImageMeta[] = detail.images ?? dialogue?.feedback.images ?? [];
   const imageItems: LightboxItem[] =
     imageMetas.length > 0
@@ -354,10 +487,11 @@ export default function FeedbackDrawer({
     }
   }
 
-  /**
-   * v12「标记已解决」：处理说明必填（1..2000）。
-   * kind=status → issue-status 接口（仅改状态）；kind=message → messages 接口（回复 + resolve）。
-   */
+  function maybeAutoAdvance() {
+    if (!autoAdvance || !triageNav?.hasNext || !triageNav.onNext || classifyDirty) return;
+    window.requestAnimationFrame(() => triageNav.onNext?.());
+  }
+
   async function submitResolve() {
     const modal = resolveModal;
     if (!modal) return;
@@ -384,6 +518,7 @@ export default function FeedbackDrawer({
       toast("ok", modal.kind === "message" ? "已回复并标记为「已解决」" : "已标记为「已解决」");
       onChanged();
       void loadDialogue(d.id);
+      maybeAutoAdvance();
     } catch (err) {
       toast("err", err instanceof ApiError ? err.message : "操作失败");
     } finally {
@@ -391,11 +526,6 @@ export default function FeedbackDrawer({
     }
   }
 
-  /**
-   * 「同步看板状态」：读取 Kaneo 任务当前列。任务已进入 isFinal 列时，服务端把工单置为
-   * 已解决、写入系统处理说明并产生未读；其余结果（无任务/找不到任务/无完成列/未完成）
-   * 仅做中性提示，不改本地状态。成功后沿用「更新工单状态」的刷新路径，保留回复草稿。
-   */
   async function syncKaneo() {
     if (kaneoSyncBusy) return;
     setKaneoSyncBusy(true);
@@ -425,708 +555,713 @@ export default function FeedbackDrawer({
     }
   }
 
+  const hasDiagnosticAlert = Boolean(
+    classifyDirty || detail.lastError || detail.collectionState === "waiting_manual_archive" || detail.autoBlockedKind,
+  );
+  const currentNote = detail.resolutionNote ?? dialogue?.feedback.resolutionNote;
+  const logsCount = (detail.logs ?? []).length;
+
   return (
-    <Drawer
+    <DrawerShell
       inline={inline}
+      triageNav={triageNav}
+      autoAdvance={autoAdvance}
+      onToggleAutoAdvance={toggleAutoAdvance}
       title={
-        <span className={inline ? "drawer-title-stack" : "drawer-title-row"}>
-          <span className="drawer-title-text">{detail.title || detail.text.slice(0, 40) || "（无标题）"}</span>
-          <span className="drawer-title-tags">
-            {/* 主要标签：工单状态（issueStatus）；处理状态降为灰度辅助 */}
-            <Badge component="span" variant="light" radius="sm" color={issueColor(detail.issueStatus)} className="tag">
+        <div className="space-y-1.5">
+          <div className="break-words text-sm font-semibold leading-5 text-foreground">
+            {detail.title || detail.text.slice(0, 48) || "（无标题）"}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Badge tone={issueTone(detail.issueStatus)}>
               {ISSUE_STATUS_LABELS[detail.issueStatus ?? "open"] ?? detail.issueStatus ?? "新反馈"}
             </Badge>
-            <Badge component="span" variant="light" radius="sm" color="gray" className="tag">
-              {STATUS_LABELS[detail.status] ?? detail.status}
-            </Badge>
-            {readOnly && (
-              <Badge component="span" variant="light" radius="sm" color="orange" className="tag tone-warn">
-                回收站 · 只读
-              </Badge>
-            )}
-          </span>
-        </span>
+            <Badge tone="neutral">{STATUS_LABELS[detail.status] ?? detail.status}</Badge>
+            {readOnly && <Badge tone="warn">回收站 · 只读</Badge>}
+          </div>
+        </div>
       }
       onClose={requestClose}
       footer={
         <>
           {!readOnly && (
             <Button
-              variant="filled"
+              variant="default"
+              size="sm"
               type="button"
-              className="btn primary"
               disabled={dialogueBusy}
-              onClick={() => replyInputRef.current?.focus()}
+              onClick={() => {
+                if (activeTab === "main") {
+                  replyInputRef.current?.focus();
+                } else {
+                  setActiveTab("main");
+                  requestAnimationFrame(() => replyInputRef.current?.focus());
+                }
+              }}
             >
-              <Icon name="feedback" size={16} />
+              <MessageSquare className="size-3.5" />
               写回复
             </Button>
           )}
           {available.has("archive") && (
-            <Button type="button" className="btn" onClick={() => void onAction("archive", detail.id)}>
-              <Icon name="archive" size={16} />
+            <Button size="sm" type="button" onClick={() => void onAction("archive", detail.id)}>
+              <Archive className="size-3.5" />
               归档
             </Button>
           )}
           {available.has("unarchive") && (
-            <Button type="button" className="btn" onClick={() => void onAction("unarchive", detail.id)}>
-              <Icon name="restore" size={16} />
+            <Button size="sm" type="button" onClick={() => void onAction("unarchive", detail.id)}>
+              <RotateCcw className="size-3.5" />
               恢复到收件箱
             </Button>
           )}
           {available.has("resume_processing") && (
-            <Button type="button" className="btn" onClick={() => void onAction("resume_processing", detail.id)}>
-              <Icon name="play" size={16} />
+            <Button size="sm" type="button" onClick={() => void onAction("resume_processing", detail.id)}>
+              <Play className="size-3.5" />
               恢复处理
             </Button>
           )}
           {available.has("restore") && (
-            <Button
-              variant="filled"
-              type="button"
-              className="btn primary"
-              onClick={() => void onAction("restore", detail.id)}
-            >
-              <Icon name="restore" size={16} />
+            <Button variant="default" size="sm" type="button" onClick={() => void onAction("restore", detail.id)}>
+              <RotateCcw className="size-3.5" />
               恢复
             </Button>
           )}
           {available.has("trash") && (
-            <Button type="button" className="btn" onClick={() => onTrash(detail)}>
-              <Icon name="trash" size={16} />
+            <Button size="sm" type="button" onClick={() => onTrash(detail)}>
+              <Trash2 className="size-3.5" />
               移入回收站
             </Button>
           )}
           {available.has("purge") && (
-            <Button variant="light" color="red" type="button" className="btn danger" onClick={() => onPurge(detail)}>
-              <Icon name="trash" size={16} />
+            <Button variant="dangerOutline" size="sm" type="button" onClick={() => onPurge(detail)}>
+              <Trash2 className="size-3.5" />
               彻底删除
             </Button>
           )}
           {detail.kaneoUrl && (
-            <Button
-              component="a"
-              className="btn"
-              href={detail.kaneoUrl}
-              target="_blank"
-              rel="noreferrer"
-              style={{ marginLeft: "auto" }}
-            >
-              <Icon name="external" size={16} />在 Kaneo 中查看
+            <Button size="sm" variant="outline" asChild className="ml-auto">
+              <a href={detail.kaneoUrl} target="_blank" rel="noreferrer">
+                <ExternalLink className="size-3.5" />在 Kaneo 中查看
+              </a>
             </Button>
           )}
         </>
       }
     >
-      {/* 1. 原始反馈正文 + 图片（优先展示；尺寸与「局部截图／已编辑」类标记，历史单图兼容） */}
-      <section>
-        <h3>原始反馈（用户原话）</h3>
-        <div style={{ whiteSpace: "pre-wrap" }}>{detail.text}</div>
-        {imageMetas.length > 0 ? (
-          <ul className="img-grid" aria-label="反馈图片">
-            {imageMetas.map((img, i) => {
-              const sourceLabel = imageSourceLabel(img.source);
-              const regionMark = imageMarks(img);
-              const marks = [sourceLabel, regionMark].filter(Boolean).join(" · ");
-              return (
-                <li key={img.id}>
-                  <button
-                    type="button"
-                    className="img-thumb"
-                    onClick={() => openImages(i)}
-                    aria-label={`放大查看图片 ${i + 1}（${img.filename || img.mime}）`}
-                  >
-                    {/* 管理端同源 Cookie 直链；加载失败由浏览器占位图标兜底 */}
-                    <img src={`/api/admin/feedback/${fid}/images/${img.id}`} alt={`反馈图片 ${i + 1}`} loading="lazy" />
-                    <span className="img-thumb-meta">
-                      {marks && <span>{marks}</span>}
-                      <span>
-                        {img.width && img.height ? `${img.width}×${img.height}` : img.mime} ·{" "}
-                        {formatBytes(img.byteSize)}
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : (
-          detail.screenshot && (
-            <div className="attach-item">
-              <Icon name="image" />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div>
-                  截图
-                  {detail.screenshot.capture?.region && (
-                    <Badge
-                      component="span"
-                      variant="light"
-                      radius="sm"
-                      color="blue"
-                      className="tag tone-info"
-                      style={{ marginLeft: "var(--sp-2)" }}
-                    >
-                      局部截图
-                    </Badge>
-                  )}
-                </div>
-                <div className="muted small">
-                  {detail.screenshot.width}×{detail.screenshot.height} · {formatBytes(detail.screenshot.byteSize)}
-                </div>
-              </div>
-              <Button size="xs" type="button" className="btn sm" onClick={() => openImages(0)}>
-                查看
-              </Button>
-            </div>
-          )
-        )}
-      </section>
-
-      {/* 2. 工单状态（主标签）与基本信息；处理状态降为灰度辅助 */}
-      <section>
-        <dl className="kv">
-          <dt>工单状态</dt>
-          <dd>
-            <div className="row" style={{ alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              {detail.issueStatus && (
-                <Badge
-                  component="span"
-                  variant="light"
-                  radius="sm"
-                  color={
-                    detail.issueStatus === "waiting_admin"
-                      ? "orange"
-                      : detail.issueStatus === "waiting_user"
-                        ? "blue"
-                        : detail.issueStatus === "resolved"
-                          ? "teal"
-                          : "gray"
+      <div className="space-y-4">
+        {/* 顶部紧凑属性摘要与工单状态速控 */}
+        <div className="rounded-lg border border-border bg-muted/35 p-3 space-y-2.5">
+          {!readOnly && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-muted-foreground">工单状态</span>
+              <OptionSelect
+                ariaLabel="工单状态"
+                value={detail.issueStatus ?? "open"}
+                disabled={dialogueBusy}
+                className="h-7 w-auto min-w-[132px] text-xs"
+                options={Object.entries(ISSUE_STATUS_LABELS).map(([val, label]) => ({ value: val, label }))}
+                onValueChange={async (val) => {
+                  const nextSt = val as IssueStatus;
+                  if (nextSt === "resolved") {
+                    setResolveNote("");
+                    setResolveModal({ kind: "status" });
+                    return;
                   }
-                  className="tag"
-                >
-                  {ISSUE_STATUS_LABELS[detail.issueStatus] ?? detail.issueStatus}
-                </Badge>
-              )}
-              {!readOnly && (
-                <NativeSelect
-                  aria-label="工单状态"
-                  value={detail.issueStatus ?? "open"}
-                  disabled={dialogueBusy}
-                  onChange={async (e) => {
-                    const nextSt = e.target.value as IssueStatus;
-                    // v12：标记已解决必须先填写处理说明，弹窗内完成校验与提交。
-                    if (nextSt === "resolved") {
-                      setResolveNote("");
-                      setResolveModal({ kind: "status" });
-                      e.target.value = detail.issueStatus ?? "open";
-                      return;
-                    }
-                    setStatusUpdating(true);
-                    try {
-                      await api.post(`/api/admin/feedback/${detail.id}/issue-status`, {
-                        issueStatus: nextSt,
-                        expectedDialogueVersion: detail.dialogueVersion,
-                      });
-                      toast("ok", `工单状态已更新为「${ISSUE_STATUS_LABELS[nextSt]}」`);
-                      onChanged();
-                      void loadDialogue(detail.id);
-                    } catch (err) {
-                      toast("err", err instanceof ApiError ? err.message : "更新工单状态失败");
-                    } finally {
-                      setStatusUpdating(false);
-                    }
-                  }}
-                  style={{ width: "auto", padding: "2px 8px", fontSize: "13px" }}
-                >
-                  {Object.entries(ISSUE_STATUS_LABELS).map(([val, label]) => (
-                    <option key={val} value={val}>
-                      {label}
-                    </option>
-                  ))}
-                </NativeSelect>
-              )}
-              {!readOnly && (
-                <Button
-                  size="xs"
-                  type="button"
-                  className="btn sm"
-                  title="读取 Kaneo 任务当前列，若已完成则标记已解决并通知提交者"
-                  aria-label="同步看板状态"
-                  aria-busy={kaneoSyncBusy}
-                  disabled={dialogueBusy}
-                  onClick={() => void syncKaneo()}
-                >
-                  <Icon name="check" size={14} />
-                  {kaneoSyncBusy ? "同步中…" : "同步看板状态"}
-                </Button>
-              )}
-            </div>
-          </dd>
-          {/* 处理状态（同步进度）：灰度辅助信息，不与工单状态主标签争抢 */}
-          <dt>处理状态</dt>
-          <dd className="muted">{STATUS_LABELS[detail.status] ?? detail.status}</dd>
-          {(detail.resolutionNote ?? dialogue?.feedback.resolutionNote) && (
-            <>
-              <dt>处理说明</dt>
-              <dd>
-                <div style={{ whiteSpace: "pre-wrap" }}>
-                  {detail.resolutionNote ?? dialogue?.feedback.resolutionNote}
-                </div>
-              </dd>
-            </>
-          )}
-          <dt>软件</dt>
-          <dd>
-            {detail.app?.name ?? detail.appId}
-            <span className="muted small wrap-anywhere">（{detail.appId}）</span>
-            {detail.app?.deletedAt && (
-              <Badge component="span" variant="light" radius="sm" color="orange" className="tag tone-warn">
-                软件已删除
-              </Badge>
-            )}
-          </dd>
-          <dt>提交账号</dt>
-          <dd>{detail.username ?? "—"}</dd>
-          <dt>提交时间</dt>
-          <dd>{new Date(detail.createdAt).toLocaleString()}</dd>
-          <dt>反馈 ID</dt>
-          <dd>
-            <code className="wrap-anywhere">{detail.id}</code>
-          </dd>
-          {detail.context?.appVersion && (
-            <>
-              <dt>应用版本</dt>
-              <dd>{detail.context.appVersion}</dd>
-            </>
-          )}
-          {detail.context?.pageLabel && (
-            <>
-              <dt>页面</dt>
-              <dd>{detail.context.pageLabel}</dd>
-            </>
-          )}
-        </dl>
-      </section>
-
-      {/* 3. Issue 对话时间线与回复 */}
-      <section>
-        <h3>Issue 对话记录</h3>
-        {dialogueError && (
-          <InlineError message={dialogueError} onRetry={dialogueLoading ? undefined : () => void loadDialogue(fid)} />
-        )}
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px", margin: "12px 0" }}>
-          {/* 追加的消息时间线（原始反馈正文与图片已前置到「原始反馈」区，避免重复展示） */}
-          {(dialogue?.messages ?? []).map((msg) => (
-            <div
-              key={msg.id}
-              style={{
-                padding: "10px 14px",
-                background:
-                  msg.senderType === "admin"
-                    ? "var(--msg-admin-bg)"
-                    : msg.senderType === "system"
-                      ? "var(--msg-system-bg)"
-                      : "var(--msg-user-bg)",
-                borderRadius: "8px",
-                borderLeft: `4px solid ${msg.senderType === "admin" ? "#6366f1" : msg.senderType === "system" ? "#94a3b8" : "#22c55e"}`,
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "4px" }}>
-                <div>
-                  <strong>
-                    {{ admin: "管理员", system: "系统", user: "用户" }[msg.senderType]}
-                    {msg.senderName && `（${msg.senderName}）`}
-                  </strong>
-                  <span className="muted small" style={{ marginLeft: "8px" }}>
-                    #{msg.seq}
-                  </span>
-                </div>
-                <span className="muted small">{new Date(msg.createdAt).toLocaleString()}</span>
-              </div>
-              <div style={{ whiteSpace: "pre-wrap" }}>{msg.text}</div>
-              {msg.resolutionNote && (
-                <div
-                  className="muted small"
-                  style={{ marginTop: "6px", paddingTop: "6px", borderTop: "1px dashed var(--border-subtle, #e2e8f0)" }}
-                >
-                  处理说明：<span style={{ whiteSpace: "pre-wrap" }}>{msg.resolutionNote}</span>
-                </div>
-              )}
-              {msg.attachments && msg.attachments.length > 0 && (
-                <div style={{ marginTop: "8px", display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                  {msg.attachments.map((att) => {
-                    const url = `/api/feedback/messages/attachments/${att.id}`;
-                    const isImage = att.kind === "image" || att.kind === "screenshot";
-                    if (isImage) {
-                      // 图片附件渲染为缩略图，点击在灯箱内放大（同源 Cookie 直链）。
-                      return (
-                        <button
-                          key={att.id}
-                          type="button"
-                          className="img-thumb"
-                          onClick={() =>
-                            setLightbox({
-                              items: [
-                                {
-                                  url,
-                                  title: att.filename,
-                                  meta: [
-                                    att.width && att.height ? `${att.width}×${att.height}` : null,
-                                    att.mime ?? null,
-                                    formatBytes(att.byteSize),
-                                  ]
-                                    .filter(Boolean)
-                                    .join(" · "),
-                                },
-                              ],
-                              index: 0,
-                            })
-                          }
-                          aria-label={`放大查看图片附件 ${att.filename}`}
-                        >
-                          <img src={url} alt={att.filename} loading="lazy" />
-                          <span className="img-thumb-meta">
-                            <span>{formatBytes(att.byteSize)}</span>
-                          </span>
-                        </button>
-                      );
-                    }
-                    return (
-                      <Button
-                        component="a"
-                        size="xs"
-                        key={att.id}
-                        className="btn sm"
-                        href={url}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <Icon name="file" size={14} />
-                        {att.filename} ({formatBytes(att.byteSize)})
-                      </Button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          ))}
-
-          {dialogueLoading && (
-            <div className="muted small" style={{ textAlign: "center" }}>
-              加载对话记录中…
-            </div>
-          )}
-        </div>
-
-        {/* 管理员回复区：「回复」与「回复并解决」共用同一输入框，主次分明；管理员回复暂不支持附件 */}
-        {!readOnly && (
-          <div style={{ marginTop: "16px", padding: "12px", border: "1px solid var(--border)", borderRadius: "8px" }}>
-            <div className="muted small" style={{ marginBottom: "8px" }}>
-              「回复」= 追加一条消息并保持当前工单状态；「回复并解决」=
-              发送同一条消息并将工单置为「已解决」（需在弹窗填写处理说明）。管理员回复暂不支持附件。
-            </div>
-            <Textarea
-              ref={replyInputRef}
-              value={replyText}
-              placeholder="输入回复内容，向用户补充信息或告知排查结果…"
-              rows={3}
-              style={{ width: "100%", boxSizing: "border-box" }}
-              onChange={(e) => setReplyText(e.target.value)}
-              disabled={dialogueBusy}
-              aria-label="回复内容"
-            />
-            <div className="row row-wrap" style={{ marginTop: "8px", gap: "8px" }}>
-              <Button
-                variant="filled"
-                type="button"
-                className="btn primary"
-                disabled={dialogueBusy || !replyText.trim()}
-                onClick={async () => {
-                  setReplySubmitting(true);
+                  setStatusUpdating(true);
                   try {
-                    // 不带 issueStatusAction：服务端保持当前工单状态（旧入口传 reply 会强制置为待用户补充）
-                    await api.post(`/api/admin/feedback/${detail.id}/messages`, {
-                      text: replyText.trim(),
+                    await api.post(`/api/admin/feedback/${detail.id}/issue-status`, {
+                      issueStatus: nextSt,
                       expectedDialogueVersion: detail.dialogueVersion,
                     });
-                    setReplyText("");
-                    toast(
-                      "ok",
-                      `已发送回复（工单状态保持「${ISSUE_STATUS_LABELS[detail.issueStatus ?? "open"] ?? detail.issueStatus ?? "新反馈"}」）`,
-                    );
+                    toast("ok", `工单状态已更新为「${ISSUE_STATUS_LABELS[nextSt]}」`);
                     onChanged();
                     void loadDialogue(detail.id);
                   } catch (err) {
-                    toast("err", err instanceof ApiError ? err.message : "发送失败");
+                    toast("err", err instanceof ApiError ? err.message : "更新工单状态失败");
                   } finally {
-                    setReplySubmitting(false);
+                    setStatusUpdating(false);
                   }
                 }}
-              >
-                {replySubmitting ? "发送中…" : "回复"}
-              </Button>
+              />
               <Button
+                size="sm"
                 type="button"
-                className="btn"
-                disabled={dialogueBusy || !replyText.trim()}
-                title="发送同一条回复，并将工单置为「已解决」（需填写处理说明）"
-                onClick={() => {
-                  setResolveNote("");
-                  setResolveModal({ kind: "message" });
-                }}
+                variant="outline"
+                title="读取 Kaneo 任务当前列，若已完成则标记已解决并通知提交者"
+                aria-label="同步看板状态"
+                aria-busy={kaneoSyncBusy}
+                disabled={dialogueBusy}
+                onClick={() => void syncKaneo()}
               >
-                回复并解决
+                <Check className="size-3.5" />
+                {kaneoSyncBusy ? "同步中…" : "同步看板状态"}
               </Button>
             </div>
-          </div>
-        )}
-      </section>
+          )}
 
-      {actionErr && <InlineError message={actionErr} />}
-
-      {/* Kaneo 撤销任务审计区：v12 起回复不再登记新撤销任务，存量记录（含 cancelled）保留展示供核对 */}
-      {dialogue?.cancellation && (
-        <section
-          className="cancel-section"
-          data-tone={CANCEL_ALERT.has(dialogue.cancellation.status) ? "warn" : "quiet"}
-        >
-          <div className="row" style={{ justifyContent: "space-between", alignItems: "center" }}>
-            <div style={{ minWidth: 0 }}>
-              <strong
-                style={{
-                  color: CANCEL_ALERT.has(dialogue.cancellation.status)
-                    ? "var(--warn-text, #b45309)"
-                    : "var(--muted, #64748b)",
-                }}
-              >
-                Kaneo 撤销任务：{CANCEL_STATUS_LABELS[dialogue.cancellation.status] ?? dialogue.cancellation.status}
-              </strong>
-              <div className="muted small" style={{ marginTop: "4px" }}>
-                原任务 <code>{dialogue.cancellation.kaneo_task_id}</code> · 归档轮次{" "}
-                {dialogue.cancellation.archive_round} · 尝试 {dialogue.cancellation.attempts} 次
-                {dialogue.cancellation.confirmed_at &&
-                  ` · 删除确认于 ${new Date(dialogue.cancellation.confirmed_at).toLocaleString()}`}
-                {dialogue.cancellation.last_error && ` · 错误：${dialogue.cancellation.last_error}`}
-              </div>
-              <div className="muted small" style={{ marginTop: "4px" }}>
-                v12 起回复不再删除 Kaneo 任务；此处仅为 v11 存量撤销任务的审计展示，行与记录保留供人工核对。
-              </div>
+          <dl className="grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2">
+            <div className="flex items-baseline gap-2 min-w-0">
+              <dt className="shrink-0 text-muted-foreground">软件</dt>
+              <dd className="min-w-0 truncate text-foreground font-medium" title={detail.appId}>
+                {detail.app?.name ?? detail.appId}
+                {detail.app?.deletedAt && (
+                  <Badge tone="warn" className="ml-1.5">
+                    软件已删除
+                  </Badge>
+                )}
+              </dd>
             </div>
-            {!readOnly && CANCEL_ACTIONABLE.has(dialogue.cancellation.status) && (
-              <Button
-                size="xs"
-                type="button"
-                className="btn sm"
-                disabled={retryingCancel}
-                onClick={async () => {
-                  setRetryingCancel(true);
-                  try {
-                    await api.post(`/api/admin/feedback/${detail.id}/cancellation/retry`);
-                    toast("ok", "已重新安排 Kaneo 撤销任务");
-                    void loadDialogue(detail.id);
-                  } catch (err) {
-                    toast("err", err instanceof ApiError ? err.message : "重试失败");
-                  } finally {
-                    setRetryingCancel(false);
-                  }
-                }}
-              >
-                {retryingCancel ? "重试中…" : "立即重试撤销"}
-              </Button>
+            <div className="flex items-baseline gap-2 min-w-0">
+              <dt className="shrink-0 text-muted-foreground">提交账号</dt>
+              <dd className="truncate text-foreground">{detail.username ?? "—"}</dd>
+            </div>
+            <div className="flex items-baseline gap-2 min-w-0">
+              <dt className="shrink-0 text-muted-foreground">提交时间</dt>
+              <dd className="tnum truncate text-foreground">{new Date(detail.createdAt).toLocaleString()}</dd>
+            </div>
+            <div className="flex items-baseline gap-2 min-w-0">
+              <dt className="shrink-0 text-muted-foreground">反馈 ID</dt>
+              <dd className="truncate font-mono text-[11px] text-muted-foreground" title={detail.id}>
+                {detail.id}
+              </dd>
+            </div>
+            {detail.context?.appVersion && (
+              <div className="flex items-baseline gap-2 min-w-0">
+                <dt className="shrink-0 text-muted-foreground">应用版本</dt>
+                <dd className="tnum truncate text-foreground">{detail.context.appVersion}</dd>
+              </div>
             )}
-          </div>
-        </section>
-      )}
-
-      {/* 日志附件已移至折叠分组（默认摘要、展开看文件与内容）；图片移至「原始反馈」区 */}
-
-      {/* 恢复动作 */}
-      {!readOnly && detail.recovery && detail.recovery.allowedActions.length > 0 && (
-        <section>
-          <h3>恢复动作</h3>
-          <div className="row" style={{ flexWrap: "wrap" }}>
-            {detail.recovery.allowedActions.map((action) => (
-              <Button
-                key={action}
-                type="button"
-                className="btn"
-                title={detail.recovery?.actionNotes[action] ?? detail.recovery?.actionTargets[action] ?? ""}
-                onClick={() =>
-                  void runOp(() =>
-                    action === "retry"
-                      ? api.post(`/api/feedback/${detail.id}/retry`, { expectedRevision: rev })
-                      : action === "recheck" || action === "force-create"
-                        ? api.post(`/api/feedback/${detail.id}/resolve`, { action, expectedRevision: rev })
-                        : action === "retry_log"
-                          ? api.post(`/api/feedback/${detail.id}/recover`, {
-                              action,
-                              expectedRevision: rev,
-                              logId: detail.recovery?.pendingLogIds?.[0],
-                            })
-                          : api.post(`/api/feedback/${detail.id}/recover`, { action, expectedRevision: rev }),
-                  )
-                }
-              >
-                {RECOVERY_LABELS[action] ?? action}
-              </Button>
-            ))}
-          </div>
-          <p className="muted small" style={{ marginTop: "var(--sp-2)" }}>
-            操作按当前恢复状态提供，悬停按钮可查看该动作的风险说明。retry_comment
-            针对评论：重发前会先查重，只有未命中才发送一次，但远端列表与写入之间存在竞态，仍可能产生重复评论，请在 Kaneo
-            中复核；自动路径（重试、后台恢复、重新核对）绝不自动重发评论。replace_upload
-            针对图片：替换会复用原任务并申请新上传地址，旧对象与旧 key
-            记录保留、不自动删除远端文件，是上传地址过期后的唯一出路。
-          </p>
-        </section>
-      )}
-      {readOnly && (
-        <p className="muted small">回收站中的记录为只读：不能分类、同步、重试或重传附件。可恢复回收件箱或彻底删除。</p>
-      )}
-
-      {/* ---- 默认折叠分组（.section-fold）：AI 整理 → 分类与同步 → 日志 ---- */}
-      {detail.processed && (
-        <details className="collapsible section-fold">
-          <summary>AI 整理结果</summary>
-          <dl className="kv">
-            <dt>标题</dt>
-            <dd>{detail.processed.title}</dd>
+            {detail.context?.pageLabel && (
+              <div className="flex items-baseline gap-2 min-w-0">
+                <dt className="shrink-0 text-muted-foreground">页面</dt>
+                <dd className="truncate text-foreground">{detail.context.pageLabel}</dd>
+              </div>
+            )}
           </dl>
-          {Object.entries(detail.processed.sections).map(([k, v]) =>
-            v ? (
-              <div key={k} style={{ marginTop: "var(--sp-2)" }}>
-                <div className="muted small">{SECTION_LABELS[k] ?? k}</div>
-                <div style={{ whiteSpace: "pre-wrap" }}>{v}</div>
+
+          {currentNote && (
+            <Alert tone="ok" className="py-2 text-xs">
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-medium">处理说明</div>
+                <div className="whitespace-pre-wrap break-words opacity-95">{currentNote}</div>
               </div>
-            ) : null,
+            </Alert>
           )}
-        </details>
-      )}
+        </div>
 
-      {/* 分类与同步目标：默认折叠（回收站只读展示不变） */}
-      <details className="collapsible section-fold">
-        <summary>分类与同步目标</summary>
-        <ClassifyPanel detail={detail} readOnly={readOnly} onDirtyChange={setClassifyDirty} onAction={runOp} />
-      </details>
+        {/* 双 Tab 分区：正文与对话 vs 分类同步与诊断 */}
+        <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as "main" | "classify")}>
+          <TabsList className="w-full grid grid-cols-2">
+            <TabsTrigger value="main">
+              正文与对话
+              {(dialogue?.messages.length ?? 0) > 0 && (
+                <span className="tnum rounded bg-muted px-1.5 py-0 text-[10px] text-muted-foreground">
+                  {dialogue?.messages.length}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value="classify">
+              <span>分类与诊断</span>
+              {logsCount > 0 && (
+                <span className="tnum rounded bg-muted px-1.5 py-0 text-[10px] text-muted-foreground">
+                  {logsCount} 日志
+                </span>
+              )}
+              {hasDiagnosticAlert && (
+                <>
+                  <span
+                    aria-hidden="true"
+                    title="有待关注或未保存项"
+                    className={cn("size-1.5 rounded-full", classifyDirty ? "bg-primary" : "bg-amber-500")}
+                  />
+                  <span className="sr-only">（有待关注或未保存项）</span>
+                </>
+              )}
+            </TabsTrigger>
+          </TabsList>
 
-      {/* 日志附件：默认只呈现轻量摘要，展开后查看文件与逐条内容（沿用既有预览/下载接口） */}
-      {(detail.logs ?? []).length > 0 && (
-        <details className="collapsible section-fold">
-          <summary>
-            日志附件（{(detail.logs ?? []).length} 个 · 共{" "}
-            {formatBytes((detail.logs ?? []).reduce((sum, l) => sum + l.byteSize, 0))}）
-          </summary>
-          {(detail.logs ?? []).map((l) => (
-            <div key={l.id} className="attach-item">
-              <Icon name="file" />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="wrap-anywhere">{l.filename}</div>
-                <div className="muted small">
-                  {l.source === "auto" ? "自动" : "手动"} · {formatBytes(l.byteSize)}
+          {/* Tab 1：保留挂载避免未发送草稿被切走丢失 */}
+          <TabsContent value="main" forceMount className={cn("space-y-4 pt-1", activeTab !== "main" && "hidden")}>
+            {/* 原始反馈正文与图片 */}
+            <section className="space-y-2.5">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                原始反馈（用户原话）
+              </h3>
+              <div className="rounded-lg border border-border bg-card p-3.5 text-[13px] leading-relaxed whitespace-pre-wrap break-words text-foreground">
+                {detail.text}
+              </div>
+
+              {imageMetas.length > 0 ? (
+                <ul className="img-grid grid grid-cols-2 gap-2.5 sm:grid-cols-3" aria-label="反馈图片">
+                  {imageMetas.map((img, i) => {
+                    const sourceLabel = imageSourceLabel(img.source);
+                    const regionMark = imageMarks(img);
+                    const marks = [sourceLabel, regionMark].filter(Boolean).join(" · ");
+                    return (
+                      <li key={img.id}>
+                        <button
+                          type="button"
+                          onClick={() => openImages(i)}
+                          aria-label={`放大查看图片 ${i + 1}（${img.filename || img.mime}）`}
+                          className="group flex w-full flex-col overflow-hidden rounded-lg border border-border bg-muted/30 text-left transition-colors hover:border-ring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                        >
+                          <div className="aspect-video w-full overflow-hidden bg-muted">
+                            <img
+                              src={`/api/admin/feedback/${fid}/images/${img.id}`}
+                              alt={`反馈图片 ${i + 1}`}
+                              loading="lazy"
+                              className="h-full w-full object-cover transition-transform duration-150 group-hover:scale-[1.02]"
+                            />
+                          </div>
+                          <div className="w-full space-y-0.5 px-2 py-1.5 text-[11px] text-muted-foreground">
+                            {marks && <div className="truncate font-medium text-foreground">{marks}</div>}
+                            <div className="tnum truncate">
+                              {img.width && img.height ? `${img.width}×${img.height}` : img.mime} ·{" "}
+                              {formatBytes(img.byteSize)}
+                            </div>
+                          </div>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                detail.screenshot && (
+                  <div className="flex items-center gap-3 rounded-lg border border-border bg-muted/30 px-3 py-2.5">
+                    <ImageIcon className="size-4 shrink-0 text-muted-foreground" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-xs font-medium">
+                        截图
+                        {detail.screenshot.capture?.region && <Badge tone="info">局部截图</Badge>}
+                      </div>
+                      <div className="tnum text-[11px] text-muted-foreground">
+                        {detail.screenshot.width}×{detail.screenshot.height} · {formatBytes(detail.screenshot.byteSize)}
+                      </div>
+                    </div>
+                    <Button size="sm" type="button" onClick={() => openImages(0)}>
+                      查看
+                    </Button>
+                  </div>
+                )
+              )}
+            </section>
+
+            {/* Issue 对话时间线与回复 */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Issue 对话记录</h3>
+                {dialogueLoading && <span className="text-[11px] text-muted-foreground">同步中…</span>}
+              </div>
+
+              {dialogueError && (
+                <InlineError
+                  message={dialogueError}
+                  onRetry={dialogueLoading ? undefined : () => void loadDialogue(fid)}
+                />
+              )}
+
+              {(dialogue?.messages ?? []).length === 0 && !dialogueLoading && !dialogueError && (
+                <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                  暂无后续对话记录，可在下方直接回复提交者。
                 </div>
+              )}
+
+              <div className="space-y-2.5">
+                {(dialogue?.messages ?? []).map((msg) => {
+                  const senderLabel = { admin: "管理员", system: "系统", user: "用户" }[msg.senderType];
+                  const accentClass =
+                    msg.senderType === "admin"
+                      ? "border-l-primary bg-primary/[0.04]"
+                      : msg.senderType === "system"
+                        ? "border-l-muted-foreground/40 bg-muted/50"
+                        : "border-l-emerald-500 bg-emerald-500/[0.05]";
+                  return (
+                    <div
+                      key={msg.id}
+                      className={cn(
+                        "rounded-lg border border-border border-l-[3px] px-3.5 py-2.5 text-[13px]",
+                        accentClass,
+                      )}
+                    >
+                      <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-semibold text-foreground">
+                            {senderLabel}
+                            {msg.senderName && `（${msg.senderName}）`}
+                          </span>
+                          <span className="tnum font-mono text-[11px] text-muted-foreground">#{msg.seq}</span>
+                        </div>
+                        <time className="tnum text-[11px] text-muted-foreground">
+                          {new Date(msg.createdAt).toLocaleString()}
+                        </time>
+                      </div>
+                      <div className="whitespace-pre-wrap break-words leading-relaxed text-foreground">{msg.text}</div>
+                      {msg.resolutionNote && (
+                        <div className="mt-2 border-t border-dashed border-border pt-1.5 text-xs text-muted-foreground">
+                          处理说明：<span className="whitespace-pre-wrap">{msg.resolutionNote}</span>
+                        </div>
+                      )}
+                      {msg.attachments && msg.attachments.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {msg.attachments.map((att) => {
+                            const url = `/api/feedback/messages/attachments/${att.id}`;
+                            const isImage = att.kind === "image" || att.kind === "screenshot";
+                            if (isImage) {
+                              return (
+                                <button
+                                  key={att.id}
+                                  type="button"
+                                  onClick={() =>
+                                    setLightbox({
+                                      items: [
+                                        {
+                                          url,
+                                          title: att.filename,
+                                          meta: [
+                                            att.width && att.height ? `${att.width}×${att.height}` : null,
+                                            att.mime ?? null,
+                                            formatBytes(att.byteSize),
+                                          ]
+                                            .filter(Boolean)
+                                            .join(" · "),
+                                        },
+                                      ],
+                                      index: 0,
+                                    })
+                                  }
+                                  aria-label={`放大查看图片附件 ${att.filename}`}
+                                  className="group overflow-hidden rounded-md border border-border bg-card text-left transition-colors hover:border-ring"
+                                >
+                                  <img src={url} alt={att.filename} loading="lazy" className="h-20 w-28 object-cover" />
+                                  <div className="tnum px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                    {formatBytes(att.byteSize)}
+                                  </div>
+                                </button>
+                              );
+                            }
+                            return (
+                              <Button size="sm" variant="outline" key={att.id} asChild>
+                                <a href={url} target="_blank" rel="noreferrer">
+                                  <FileText className="size-3.5" />
+                                  {att.filename} ({formatBytes(att.byteSize)})
+                                </a>
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-              <Button size="xs" type="button" className="btn sm" onClick={() => void openLogPreview(l.id, l.filename)}>
-                预览
-              </Button>
-              <Button
-                component="a"
-                size="xs"
-                className="btn sm"
-                href={`/api/admin/feedback/${detail.id}/logs/${l.id}/download`}
-                download
-              >
-                下载
-              </Button>
-            </div>
-          ))}
-        </details>
-      )}
 
-      {/* 8. 默认折叠：技术错误 + 操作记录 */}
-      {(detail.lastError || (detail.audit && detail.audit.length > 0)) && (
-        <details className="collapsible section-fold">
-          <summary>技术细节与操作记录</summary>
-          {detail.lastError && (
-            <pre className="log-pre" style={{ maxHeight: 160 }}>
-              {detail.lastError}
-            </pre>
-          )}
-          {detail.recovery && (
-            <dl className="kv" style={{ marginTop: "var(--sp-2)" }}>
-              <dt>恢复版本</dt>
-              <dd>{detail.recovery.revision}</dd>
-              <dt>阶段</dt>
-              <dd>{detail.recovery.stage ?? "—"}</dd>
-              <dt>上传结果</dt>
-              <dd>{detail.recovery.uploadOutcome ?? "—"}</dd>
-              <dt>评论结果</dt>
-              <dd>{detail.recovery.commentOutcome ?? "—"}</dd>
-              <dt>尝试次数</dt>
-              <dd>{detail.attemptCount}</dd>
-            </dl>
-          )}
-          {detail.audit && detail.audit.length > 0 && (
-            <ul className="audit-list">
-              {detail.audit.map((a) => (
-                <li key={a.id}>
-                  <span className="muted">{new Date(a.at).toLocaleString()}</span> · {a.actor || "系统"} ·{" "}
-                  {AUDIT_LABELS[a.action] ?? a.action}
-                </li>
-              ))}
-            </ul>
-          )}
-        </details>
-      )}
+              {!readOnly && (
+                <Card className="bg-muted/20">
+                  <CardContent className="space-y-2.5 pt-3.5">
+                    <p className="text-[11px] leading-4 text-muted-foreground">
+                      「回复」= 追加消息并保持当前工单状态；「回复并解决」=
+                      发送同一消息并将工单置为「已解决」（需填写处理说明）。
+                    </p>
+                    <Textarea
+                      ref={replyInputRef}
+                      value={replyText}
+                      placeholder="输入回复内容，向用户补充信息或告知排查结果…"
+                      rows={3}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      disabled={dialogueBusy}
+                      aria-label="回复内容"
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="default"
+                        type="button"
+                        disabled={dialogueBusy || !replyText.trim()}
+                        onClick={async () => {
+                          setReplySubmitting(true);
+                          try {
+                            await api.post(`/api/admin/feedback/${detail.id}/messages`, {
+                              text: replyText.trim(),
+                              expectedDialogueVersion: detail.dialogueVersion,
+                            });
+                            setReplyText("");
+                            toast(
+                              "ok",
+                              `已发送回复（工单状态保持「${ISSUE_STATUS_LABELS[detail.issueStatus ?? "open"] ?? detail.issueStatus ?? "新反馈"}」）`,
+                            );
+                            onChanged();
+                            void loadDialogue(detail.id);
+                            maybeAutoAdvance();
+                          } catch (err) {
+                            toast("err", err instanceof ApiError ? err.message : "发送失败");
+                          } finally {
+                            setReplySubmitting(false);
+                          }
+                        }}
+                      >
+                        {replySubmitting ? "发送中…" : "回复"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={dialogueBusy || !replyText.trim()}
+                        title="发送同一条回复，并将工单置为「已解决」（需填写处理说明）"
+                        onClick={() => {
+                          setResolveNote("");
+                          setResolveModal({ kind: "message" });
+                        }}
+                      >
+                        回复并解决
+                      </Button>
+                      <div className="ml-auto">
+                        <ReplyTemplatePopover
+                          disabled={dialogueBusy}
+                          onInsert={(tpl) => {
+                            setReplyText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${tpl}` : tpl));
+                            window.requestAnimationFrame(() => replyInputRef.current?.focus());
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
+            </section>
 
-      {/* 弹层 */}
+            {actionErr && <InlineError message={actionErr} />}
+
+            {/* Kaneo 撤销任务审计 */}
+            {dialogue?.cancellation && (
+              <Alert tone={CANCEL_ALERT.has(dialogue.cancellation.status) ? "warn" : "neutral"}>
+                <div className="flex w-full flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0 space-y-1 text-xs">
+                    <div className="font-semibold">
+                      Kaneo 撤销任务：
+                      {CANCEL_STATUS_LABELS[dialogue.cancellation.status] ?? dialogue.cancellation.status}
+                    </div>
+                    <div className="text-[11px] opacity-90">
+                      原任务 <code>{dialogue.cancellation.kaneo_task_id}</code> · 归档轮次{" "}
+                      {dialogue.cancellation.archive_round} · 尝试 {dialogue.cancellation.attempts} 次
+                      {dialogue.cancellation.confirmed_at &&
+                        ` · 删除确认于 ${new Date(dialogue.cancellation.confirmed_at).toLocaleString()}`}
+                      {dialogue.cancellation.last_error && ` · 错误：${dialogue.cancellation.last_error}`}
+                    </div>
+                    <div className="text-[11px] opacity-80">
+                      v12 起回复不再删除 Kaneo 任务；此处仅为 v11 存量撤销任务的审计展示，保留供核对。
+                    </div>
+                  </div>
+                  {!readOnly && CANCEL_ACTIONABLE.has(dialogue.cancellation.status) && (
+                    <Button
+                      size="sm"
+                      type="button"
+                      disabled={retryingCancel}
+                      onClick={async () => {
+                        setRetryingCancel(true);
+                        try {
+                          await api.post(`/api/admin/feedback/${detail.id}/cancellation/retry`);
+                          toast("ok", "已重新安排 Kaneo 撤销任务");
+                          void loadDialogue(detail.id);
+                        } catch (err) {
+                          toast("err", err instanceof ApiError ? err.message : "重试失败");
+                        } finally {
+                          setRetryingCancel(false);
+                        }
+                      }}
+                    >
+                      {retryingCancel ? "重试中…" : "立即重试撤销"}
+                    </Button>
+                  )}
+                </div>
+              </Alert>
+            )}
+
+            {/* 恢复动作 */}
+            {!readOnly && detail.recovery && detail.recovery.allowedActions.length > 0 && (
+              <section className="space-y-2 rounded-lg border border-border bg-card p-3.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">恢复动作</h3>
+                <div className="flex flex-wrap gap-2">
+                  {detail.recovery.allowedActions.map((action) => (
+                    <Button
+                      key={action}
+                      type="button"
+                      size="sm"
+                      title={detail.recovery?.actionNotes[action] ?? detail.recovery?.actionTargets[action] ?? ""}
+                      onClick={() =>
+                        void runOp(() =>
+                          action === "retry"
+                            ? api.post(`/api/feedback/${detail.id}/retry`, { expectedRevision: rev })
+                            : action === "recheck" || action === "force-create"
+                              ? api.post(`/api/feedback/${detail.id}/resolve`, { action, expectedRevision: rev })
+                              : action === "retry_log"
+                                ? api.post(`/api/feedback/${detail.id}/recover`, {
+                                    action,
+                                    expectedRevision: rev,
+                                    logId: detail.recovery?.pendingLogIds?.[0],
+                                  })
+                                : api.post(`/api/feedback/${detail.id}/recover`, { action, expectedRevision: rev }),
+                        )
+                      }
+                    >
+                      {RECOVERY_LABELS[action] ?? action}
+                    </Button>
+                  ))}
+                </div>
+                <p className="text-[11px] leading-4 text-muted-foreground">
+                  悬停按钮可查看该动作的风险说明。retry_comment 会先查重再发送；replace_upload
+                  替换会复用原任务并申请新上传地址。
+                </p>
+              </section>
+            )}
+
+            {readOnly && (
+              <p className="text-xs text-muted-foreground">
+                回收站中的记录为只读：不能分类、同步、重试或重传附件。可恢复回收件箱或彻底删除。
+              </p>
+            )}
+          </TabsContent>
+
+          {/* Tab 2：分类同步 + AI 整理 + 日志 + 技术细节，同样保持挂载 */}
+          <TabsContent
+            value="classify"
+            forceMount
+            className={cn("space-y-3 pt-1", activeTab !== "classify" && "hidden")}
+          >
+            <Card>
+              <CardContent className="pt-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    分类与 Kaneo 同步目标
+                  </h3>
+                  {classifyDirty && <Badge tone="info">有未保存修改</Badge>}
+                </div>
+                <ClassifyPanel detail={detail} readOnly={readOnly} onDirtyChange={setClassifyDirty} onAction={runOp} />
+              </CardContent>
+            </Card>
+
+            <Accordion type="multiple" defaultValue={detail.lastError ? ["tech"] : []} className="space-y-2">
+              {detail.processed && (
+                <AccordionItem value="ai">
+                  <AccordionTrigger>AI 整理结果</AccordionTrigger>
+                  <AccordionContent>
+                    <div className="space-y-2.5 text-[13px]">
+                      <div>
+                        <div className="text-[11px] text-muted-foreground">归纳标题</div>
+                        <div className="font-medium text-foreground">{detail.processed.title}</div>
+                      </div>
+                      {Object.entries(detail.processed.sections).map(([k, v]) =>
+                        v ? (
+                          <div key={k}>
+                            <div className="text-[11px] text-muted-foreground">{SECTION_LABELS[k] ?? k}</div>
+                            <div className="whitespace-pre-wrap break-words text-foreground">{v}</div>
+                          </div>
+                        ) : null,
+                      )}
+                    </div>
+                  </AccordionContent>
+                </AccordionItem>
+              )}
+
+              {logsCount > 0 && (
+                <AccordionItem value="logs">
+                  <AccordionTrigger>
+                    日志附件（{logsCount} 个 · 共{" "}
+                    {formatBytes((detail.logs ?? []).reduce((sum, l) => sum + l.byteSize, 0))}）
+                  </AccordionTrigger>
+                  <AccordionContent>
+                    <div className="space-y-2">
+                      {(detail.logs ?? []).map((l) => (
+                        <div
+                          key={l.id}
+                          className="flex items-center gap-2.5 rounded-md border border-border bg-muted/30 px-2.5 py-2"
+                        >
+                          <FileText className="size-4 shrink-0 text-muted-foreground" />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-mono text-xs text-foreground">{l.filename}</div>
+                            <div className="tnum text-[11px] text-muted-foreground">
+                              {l.source === "auto" ? "自动" : "手动"} · {formatBytes(l.byteSize)}
+                            </div>
+                          </div>
+                          <Button size="sm" type="button" onClick={() => void openLogPreview(l.id, l.filename)}>
+                            预览
+                          </Button>
+                          <Button size="sm" variant="outline" asChild>
+                            <a href={`/api/admin/feedback/${detail.id}/logs/${l.id}/download`} download>
+                              <Download className="size-3.5" />
+                              下载
+                            </a>
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  </AccordionContent>
+                </AccordionItem>
+              )}
+
+              {(detail.lastError || (detail.audit && detail.audit.length > 0)) && (
+                <AccordionItem value="tech">
+                  <AccordionTrigger>技术细节与操作记录</AccordionTrigger>
+                  <AccordionContent>
+                    <div className="space-y-3">
+                      {detail.lastError && (
+                        <pre className="max-h-40 overflow-auto rounded-md border border-[var(--tone-err-border)] bg-[var(--tone-err-bg)] p-2.5 font-mono text-[11px] whitespace-pre-wrap break-all text-[var(--tone-err-text)]">
+                          {detail.lastError}
+                        </pre>
+                      )}
+                      {detail.recovery && (
+                        <dl className="grid grid-cols-2 gap-2 text-xs">
+                          <div>
+                            <dt className="text-[11px] text-muted-foreground">恢复版本</dt>
+                            <dd className="tnum font-mono">{detail.recovery.revision}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-[11px] text-muted-foreground">阶段</dt>
+                            <dd>{detail.recovery.stage ?? "—"}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-[11px] text-muted-foreground">上传结果</dt>
+                            <dd>{detail.recovery.uploadOutcome ?? "—"}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-[11px] text-muted-foreground">评论结果</dt>
+                            <dd>{detail.recovery.commentOutcome ?? "—"}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-[11px] text-muted-foreground">尝试次数</dt>
+                            <dd className="tnum">{detail.attemptCount}</dd>
+                          </div>
+                        </dl>
+                      )}
+                      {detail.audit && detail.audit.length > 0 && (
+                        <ul className="space-y-1.5 border-t border-border pt-2.5 text-xs">
+                          {detail.audit.map((a) => (
+                            <li key={a.id} className="text-foreground">
+                              <span className="tnum text-muted-foreground">{new Date(a.at).toLocaleString()}</span> ·{" "}
+                              {a.actor || "系统"} ·{" "}
+                              <span className="font-medium">{AUDIT_LABELS[a.action] ?? a.action}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  </AccordionContent>
+                </AccordionItem>
+              )}
+            </Accordion>
+          </TabsContent>
+        </Tabs>
+      </div>
+
+      {/* 图片灯箱（缩放、键盘翻页、缩略图条） */}
       {lightbox && lightbox.items.length > 0 && (
-        <Modal
-          title={
-            lightbox.items.length > 1
-              ? `图片预览（${lightbox.index + 1}/${lightbox.items.length}）`
-              : (lightbox.items[lightbox.index]?.title ?? "图片预览")
-          }
+        <ImageLightboxModal
+          items={lightbox.items}
+          index={lightbox.index}
+          onIndexChange={(idx) => setLightbox((s) => (s ? { ...s, index: idx } : s))}
           onClose={() => setLightbox(null)}
-          wide
-        >
-          <div style={{ textAlign: "center" }}>
-            <img
-              className="lightbox-img"
-              src={lightbox.items[lightbox.index]?.url}
-              alt={lightbox.items[lightbox.index]?.title ?? "图片预览"}
-            />
-            {lightbox.items[lightbox.index]?.meta && (
-              <div className="muted small" style={{ marginTop: "8px" }}>
-                {lightbox.items[lightbox.index]?.title} · {lightbox.items[lightbox.index]?.meta}
-              </div>
-            )}
-            {lightbox.items.length > 1 && (
-              <div className="row" style={{ justifyContent: "center", gap: "8px", marginTop: "8px" }}>
-                <Button
-                  size="xs"
-                  type="button"
-                  className="btn sm"
-                  disabled={lightbox.index === 0}
-                  onClick={() => setLightbox((s) => (s ? { ...s, index: Math.max(0, s.index - 1) } : s))}
-                >
-                  上一张
-                </Button>
-                <Button
-                  size="xs"
-                  type="button"
-                  className="btn sm"
-                  disabled={lightbox.index >= lightbox.items.length - 1}
-                  onClick={() =>
-                    setLightbox((s) => (s ? { ...s, index: Math.min(s.items.length - 1, s.index + 1) } : s))
-                  }
-                >
-                  下一张
-                </Button>
-              </div>
-            )}
-          </div>
-        </Modal>
+        />
       )}
+
+      {/* 标记已解决弹窗 */}
       {resolveModal && (
         <Modal
           title={resolveModal.kind === "message" ? "回复并解决" : "标记「已解决」"}
@@ -1135,13 +1270,17 @@ export default function FeedbackDrawer({
           }}
           actions={
             <>
-              <Button type="button" className="btn" disabled={resolveSubmitting} onClick={() => setResolveModal(null)}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={resolveSubmitting}
+                onClick={() => setResolveModal(null)}
+              >
                 取消
               </Button>
               <Button
-                variant="filled"
+                variant="default"
                 type="button"
-                className="btn primary"
                 disabled={
                   resolveSubmitting || resolveNote.trim().length === 0 || resolveNote.length > RESOLUTION_NOTE_MAX
                 }
@@ -1152,39 +1291,52 @@ export default function FeedbackDrawer({
             </>
           }
         >
-          <p className="muted small" style={{ marginTop: 0 }}>
-            {resolveModal.kind === "message"
-              ? "将发送输入框中的回复，并把工单置为「已解决」（与「回复」共用同一条消息）。"
-              : "仅更新工单状态，不发送新消息。"}
-            标记已解决必须填写处理说明（1–2000 字），随状态变更入库并对用户可见。
-          </p>
-          <Textarea
-            value={resolveNote}
-            rows={4}
-            maxLength={RESOLUTION_NOTE_MAX}
-            placeholder="说明处理结果，例如已修复的版本、规避方式或结论…"
-            aria-label="处理说明（必填）"
-            style={{ width: "100%", boxSizing: "border-box" }}
-            onChange={(e) => setResolveNote(e.target.value)}
-            disabled={resolveSubmitting}
-          />
-          <div className="muted small" style={{ textAlign: "right" }}>
-            {resolveNote.trim().length}/{RESOLUTION_NOTE_MAX}
+          <div className="space-y-3">
+            <p className="text-xs leading-5 text-muted-foreground">
+              {resolveModal.kind === "message"
+                ? "将发送输入框中的回复，并把工单置为「已解决」（与「回复」共用同一条消息）。"
+                : "仅更新工单状态，不发送新消息。"}
+              标记已解决必须填写处理说明（1–2000 字），随状态变更入库并对用户可见。
+            </p>
+            <Textarea
+              value={resolveNote}
+              rows={4}
+              maxLength={RESOLUTION_NOTE_MAX}
+              placeholder="说明处理结果，例如已修复的版本、规避方式或结论…"
+              aria-label="处理说明（必填）"
+              onChange={(e) => setResolveNote(e.target.value)}
+              disabled={resolveSubmitting}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <ReplyTemplatePopover
+                  disabled={resolveSubmitting}
+                  buttonLabel="插入模板"
+                  onInsert={(tpl) => setResolveNote((prev) => (prev.trim() ? `${prev.trimEnd()}\n${tpl}` : tpl))}
+                />
+                <span className="text-destructive">
+                  {resolveNote.trim().length === 0 ? "请填写处理说明后再标记已解决。" : ""}
+                </span>
+              </div>
+              <span className="tnum text-muted-foreground">
+                {resolveNote.trim().length}/{RESOLUTION_NOTE_MAX}
+              </span>
+            </div>
           </div>
-          {resolveNote.trim().length === 0 && <p className="err small">请填写处理说明后再标记已解决。</p>}
         </Modal>
       )}
+
+      {/* 日志预览（关键字检索、异常过滤、高亮与复制） */}
       {logPreview && (
-        <Modal title={logPreview.name} onClose={() => setLogPreview(null)} wide>
-          <pre className="log-pre">{logPreview.text}</pre>
-        </Modal>
+        <LogPreviewModal name={logPreview.name} text={logPreview.text} onClose={() => setLogPreview(null)} />
       )}
+
       {discardDialog}
-    </Drawer>
+    </DrawerShell>
   );
 }
 
-// ---------- 分类面板（暂存 / 保存并同步到 Kaneo） ----------
+// ---------- 分类面板 ----------
 
 interface ClassifyState {
   projectId: string;
@@ -1203,7 +1355,6 @@ function classifyStateOf(detail: FeedbackDetail, fallbackProject: string): Class
   };
 }
 
-/** 操作幂等键：crypto.randomUUID 仅在安全上下文存在，HTTP（局域网 IP 直连）下退化使用时间戳+随机串。 */
 function newOperationId(): string {
   const c = globalThis.crypto as Crypto | undefined;
   return c && typeof c.randomUUID === "function"
@@ -1211,13 +1362,6 @@ function newOperationId(): string {
     : `op-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-/**
- * 人工分类与同步：
- * - 项目、目标列、至少一个工作区标签必填；负责人可选；
- * - 「保存」= 暂存（允许缺项）；「保存并同步到 Kaneo」= 完整校验后固定快照并入队；
- * - 切换项目立即清空列/标签/负责人，并用请求序号 + 当前项目校验丢弃迟到响应；
- * - 已进入同步队列或已同步的记录锁定分类（只读展示）；回收站记录整体只读。
- */
 function ClassifyPanel({
   detail,
   readOnly,
@@ -1240,19 +1384,11 @@ function ClassifyPanel({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: "err" | "ok"; text: string } | null>(null);
   const seqRef = useRef(0);
-  /** 一次提交操作的稳定幂等键：失败后重试复用同一键，成功后才生成新键（服务端据此去重）。 */
   const opIdRef = useRef<string | null>(null);
-  /** 软件默认项目/列只用于**首次**预填；用户手动切换项目后不再自动选择任何列。 */
   const autoPrefillRef = useRef(true);
-  /** 上次从服务端应用到表单的分类版本：轮询刷新 detail 对象时不得覆盖草稿。 */
   const appliedVersionRef = useRef(detail.classification?.version ?? -1);
-  /**
-   * 脏标记只在用户主动修改时置位（自动预填不算未保存修改）；
-   * 保存成功后服务端版本回写表单时清除。
-   */
   const dirtyRef = useRef(false);
 
-  // 软件默认项目/列仅用于预填（标签与负责人绝不自动选择）；只读模式也加载项目列表用于显示名称。
   useEffect(() => {
     let alive = true;
     void (async () => {
@@ -1276,7 +1412,6 @@ function ClassifyPanel({
     };
   }, [detail.appId]);
 
-  // 首次拿到详情时用软件默认项目/列预填（仅在用户/记录都没有选择、且未手动切换过项目时）。
   useEffect(() => {
     if (!appDefault || !autoPrefillRef.current) return;
     setState((prev) => {
@@ -1294,7 +1429,6 @@ function ClassifyPanel({
       const res = await api.get<ClassifyOptions>(
         `/api/admin/feedback/options?projectId=${encodeURIComponent(projectId)}`,
       );
-      // 迟到响应丢弃：序号必须仍是当前请求，且返回项目必须与当前选择一致。
       if (seq !== seqRef.current) return;
       if (res.project.id !== projectId) return;
       setOptions(res);
@@ -1308,7 +1442,6 @@ function ClassifyPanel({
     void loadOptions(state.projectId);
   }, [state.projectId, loadOptions]);
 
-  // 仅当服务端分类版本变化（保存成功 / 他人修改）时回写本地表单；轮询返回同版本不得覆盖草稿。
   useEffect(() => {
     const v = detail.classification?.version ?? -1;
     if (v === appliedVersionRef.current) return;
@@ -1321,7 +1454,6 @@ function ClassifyPanel({
     });
   }, [detail, onDirtyChange]);
 
-  // 首次加载到列选项时用软件默认列预填（按 slug 匹配实时列选项）；只做一次。
   useEffect(() => {
     if (!options || !appDefault || !autoPrefillRef.current) return;
     autoPrefillRef.current = false;
@@ -1343,7 +1475,6 @@ function ClassifyPanel({
   }
 
   function changeProject(projectId: string) {
-    // 切换项目立即清空列/标签/负责人，避免把上一项目的选项误存进快照。
     autoPrefillRef.current = false;
     markDirty();
     setState({ projectId, columnId: "", labelIds: [], assigneeId: "" });
@@ -1364,7 +1495,6 @@ function ClassifyPanel({
     }
     setBusy(true);
     setNotice(null);
-    // 失败后重试复用同一幂等键，成功后才换新键（服务端据此去重同一笔操作）。
     if (opIdRef.current === null) opIdRef.current = newOperationId();
     const operationId = opIdRef.current;
     try {
@@ -1392,116 +1522,141 @@ function ClassifyPanel({
   if (readOnly) {
     const c = detail.classification;
     return (
-      <dl className="kv">
-        <dt>项目</dt>
-        <dd>{projects.find((p) => p.id === c?.projectId)?.name ?? c?.projectId ?? "—"}</dd>
-        <dt>目标列</dt>
-        <dd>{c?.columnSlug ?? "—"}</dd>
-        <dt>标签</dt>
-        <dd>{c && c.labelIds.length > 0 ? c.labelIds.join("、") : "—"}</dd>
-        <dt>负责人</dt>
-        <dd>{c?.assigneeName ?? "—"}</dd>
+      <dl className="grid grid-cols-2 gap-2.5 text-xs">
+        <div>
+          <dt className="text-[11px] text-muted-foreground">项目</dt>
+          <dd>{projects.find((p) => p.id === c?.projectId)?.name ?? c?.projectId ?? "—"}</dd>
+        </div>
+        <div>
+          <dt className="text-[11px] text-muted-foreground">目标列</dt>
+          <dd>{c?.columnSlug ?? "—"}</dd>
+        </div>
+        <div>
+          <dt className="text-[11px] text-muted-foreground">标签</dt>
+          <dd>{c && c.labelIds.length > 0 ? c.labelIds.join("、") : "—"}</dd>
+        </div>
+        <div>
+          <dt className="text-[11px] text-muted-foreground">负责人</dt>
+          <dd>{c?.assigneeName ?? "—"}</dd>
+        </div>
       </dl>
     );
   }
 
   return (
-    <div>
-      <div className="form-grid">
-        <label htmlFor="cls-project">项目</label>
-        <span>
-          <NativeSelect
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="cls-project">项目</Label>
+          <OptionSelect
             id="cls-project"
             value={state.projectId}
             disabled={locked}
-            onChange={(e) => changeProject(e.target.value)}
-          >
-            <option value="">（未选择）</option>
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </span>
-        <label htmlFor="cls-column">目标列</label>
-        <span>
-          <NativeSelect
+            onValueChange={changeProject}
+            options={[{ value: "", label: "（未选择）" }, ...projects.map((p) => ({ value: p.id, label: p.name }))]}
+          />
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="cls-column">目标列</Label>
+          <OptionSelect
             id="cls-column"
             value={state.columnId}
             disabled={locked || !state.projectId || !options}
-            onChange={(e) => {
+            onValueChange={(v) => {
               markDirty();
-              setState((prev) => ({ ...prev, columnId: e.target.value }));
+              setState((prev) => ({ ...prev, columnId: v }));
             }}
-          >
-            <option value="">（未选择）</option>
-            {(options?.columns ?? []).map((col) => (
-              <option key={col.id} value={col.id}>
-                {col.name}（{col.slug}）
-              </option>
-            ))}
-          </NativeSelect>
-        </span>
-        <label htmlFor="cls-assignee">负责人（可选）</label>
-        <span>
-          <NativeSelect
+            options={[
+              { value: "", label: "（未选择）" },
+              ...(options?.columns ?? []).map((col) => ({ value: col.id, label: `${col.name}（${col.slug}）` })),
+            ]}
+          />
+        </div>
+        <div className="space-y-1.5 sm:col-span-2">
+          <Label htmlFor="cls-assignee">负责人（可选）</Label>
+          <OptionSelect
             id="cls-assignee"
             value={state.assigneeId}
             disabled={locked || !options}
-            onChange={(e) => {
+            onValueChange={(v) => {
               markDirty();
-              setState((prev) => ({ ...prev, assigneeId: e.target.value }));
+              setState((prev) => ({ ...prev, assigneeId: v }));
             }}
-          >
-            <option value="">（不指定负责人）</option>
-            {(options?.members ?? []).map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </NativeSelect>
-        </span>
+            options={[
+              { value: "", label: "（不指定负责人）" },
+              ...(options?.members ?? []).map((m) => ({ value: m.id, label: m.name })),
+            ]}
+          />
+        </div>
       </div>
-      <div style={{ margin: "var(--sp-2) 0" }}>
-        <div className="muted small" style={{ marginBottom: 4 }}>
+
+      <div className="space-y-1.5">
+        <div className="text-xs text-muted-foreground">
           工作区标签（至少一个；仅工作区级标签可选，不会移动其他任务的标签）
         </div>
         {optionsError && <InlineError message={optionsError} onRetry={() => void loadOptions(state.projectId)} />}
-        {options && options.labels.length === 0 && <p className="muted small">该工作区没有工作区级标签。</p>}
-        <div className="label-picker">
-          {(options?.labels ?? []).map((l) => (
-            <label key={l.id}>
-              <input
-                type="checkbox"
-                checked={state.labelIds.includes(l.id)}
-                disabled={locked}
-                onChange={() => toggleLabel(l.id)}
-              />
-              {l.name}
-            </label>
-          ))}
+        {options && options.labels.length === 0 && (
+          <p className="text-xs text-muted-foreground">该工作区没有工作区级标签。</p>
+        )}
+        <div className="flex flex-wrap gap-1.5">
+          {(options?.labels ?? []).map((l) => {
+            const checked = state.labelIds.includes(l.id);
+            const checkboxId = `cls-label-${l.id}`;
+            return (
+              <label
+                key={l.id}
+                htmlFor={checkboxId}
+                className={cn(
+                  "inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors",
+                  checked
+                    ? "border-primary bg-primary/10 text-primary font-medium"
+                    : "border-border bg-card text-foreground hover:bg-accent",
+                  locked && "pointer-events-none opacity-60",
+                )}
+              >
+                <Checkbox
+                  id={checkboxId}
+                  checked={checked}
+                  disabled={locked}
+                  onCheckedChange={() => toggleLabel(l.id)}
+                />
+                <span>{l.name}</span>
+              </label>
+            );
+          })}
         </div>
       </div>
-      {notice && <p className={notice.kind === "err" ? "err" : "ok-text"}>{notice.text}</p>}
-      {!locked && (
-        <div className="row row-wrap" style={{ marginTop: "var(--sp-2)" }}>
-          <Button type="button" className="btn" disabled={busy} onClick={() => void submit("save")}>
+
+      {notice && (
+        <p
+          className={cn(
+            "text-xs font-medium",
+            notice.kind === "err" ? "text-destructive" : "text-[var(--tone-ok-text)]",
+          )}
+        >
+          {notice.text}
+        </p>
+      )}
+
+      {!locked ? (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <Button type="button" size="sm" disabled={busy} onClick={() => void submit("save")}>
             保存
           </Button>
           <Button
-            variant="filled"
+            variant="default"
+            size="sm"
             type="button"
-            className="btn primary"
             disabled={busy || !complete}
             onClick={() => void submit("archive")}
           >
             保存并同步到 Kaneo
           </Button>
-          {!complete && <span className="muted small">同步前请补齐项目、目标列与标签</span>}
+          {!complete && <span className="text-[11px] text-muted-foreground">同步前请补齐项目、目标列与标签</span>}
         </div>
+      ) : (
+        !readOnly && <p className="text-xs text-muted-foreground">该记录已进入同步流程或已同步，分类已锁定。</p>
       )}
-      {locked && !readOnly && <p className="muted small">该记录已进入同步流程或已同步，分类已锁定。</p>}
     </div>
   );
 }

@@ -1,258 +1,109 @@
 import {
-  ActionIcon,
-  Alert,
-  Button,
-  CloseButton,
-  Group,
-  Input,
-  Modal as LibraryModal,
-  Menu,
-  Notification,
-  Skeleton,
-  Stack,
-  Text,
-  TextInput,
-  ThemeIcon,
-} from "@mantine/core";
-/**
- * 共享 UI 组件：图标、状态标签、弹窗、抽屉、通知、空状态、骨架屏。
- * 全站同一套交互：焦点约束、Escape 关闭、关闭后焦点恢复、背景不可交互。
- */
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+  AlertTriangle,
+  Archive,
+  Check,
+  ChevronDown,
+  Clock,
+  ExternalLink,
+  FileText,
+  Filter,
+  Image as ImageIcon,
+  Inbox,
+  KeyRound,
+  LayoutGrid,
+  Link2,
+  LogOut,
+  MessageSquare,
+  MoreHorizontal,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Settings,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from "lucide-react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { toast as sonnerToast } from "sonner";
+import { Alert } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { cn } from "@/lib/utils";
 
-// ---------- 图标（单色线性 SVG，18px / 线宽 1.75） ----------
+// ---------- 统一图标（Lucide React） ----------
 
-const PATHS: Record<string, ReactNode> = {
-  brand: (
-    <>
-      <path
-        d="M3 5.5A2.5 2.5 0 0 1 5.5 3H16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H9l-5.5 4v-4A2 2 0 0 1 3 10z"
-        fill="currentColor"
-        stroke="none"
-      />
-      <path d="M21 8v7a2 2 0 0 1-2 2h-1v4l-4.5-4H10" />
-    </>
-  ),
-  logout: (
-    <>
-      <path d="M10 4H5v16h5M9 12h12m-4-4 4 4-4 4" />
-    </>
-  ),
-  inbox: (
-    <>
-      <path d="M22 12h-6l-2 3h-4l-2-3H2" />
-      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
-    </>
-  ),
-  archive: (
-    <>
-      <rect x="2" y="3" width="20" height="5" rx="1" />
-      <path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" />
-      <path d="M10 12h4" />
-    </>
-  ),
-  trash: (
-    <>
-      <path d="M3 6h18" />
-      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-      <path d="M10 11v6M14 11v6" />
-    </>
-  ),
-  restore: (
-    <>
-      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-      <path d="M3 3v5h5" />
-    </>
-  ),
-  filter: <path d="M3 5h18l-7 8v6l-4 2v-8z" />,
-  search: (
-    <>
-      <circle cx="11" cy="11" r="8" />
-      <path d="m21 21-4.35-4.35" />
-    </>
-  ),
-  refresh: (
-    <>
-      <path d="M20 7v5h-5M4 17v-5h5" />
-      <path d="M5.5 8a7 7 0 0 1 11.6-2L20 9M4 15l2.9 3A7 7 0 0 0 18.5 16" />
-    </>
-  ),
-  chevronDown: <path d="m6 9 6 6 6-6" />,
-  close: <path d="M18 6 6 18M6 6l12 12" />,
-  external: (
-    <>
-      <path d="M15 3h6v6" />
-      <path d="M10 14 21 3" />
-      <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-    </>
-  ),
-  more: (
-    <>
-      <circle cx="12" cy="12" r="1" />
-      <circle cx="19" cy="12" r="1" />
-      <circle cx="5" cy="12" r="1" />
-    </>
-  ),
-  image: (
-    <>
-      <rect x="3" y="3" width="18" height="18" rx="2" />
-      <circle cx="8.5" cy="8.5" r="1.5" />
-      <path d="m21 15-5-5L5 21" />
-    </>
-  ),
-  file: (
-    <>
-      <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z" />
-      <path d="M14 2v6h6" />
-    </>
-  ),
-  play: <path d="m6 3 14 9-14 9V3z" />,
-  alert: (
-    <>
-      <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
-      <path d="M12 9v4M12 17h.01" />
-    </>
-  ),
-  check: <path d="M20 6 9 17l-5-5" />,
-  feedback: (
-    <>
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-    </>
-  ),
-  apps: (
-    <>
-      <rect x="3" y="3" width="7" height="7" rx="1" />
-      <rect x="14" y="3" width="7" height="7" rx="1" />
-      <rect x="14" y="14" width="7" height="7" rx="1" />
-      <rect x="3" y="14" width="7" height="7" rx="1" />
-    </>
-  ),
-  users: (
-    <>
-      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
-    </>
-  ),
-  link: (
-    <>
-      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-    </>
-  ),
-  clock: (
-    <>
-      <circle cx="12" cy="12" r="10" />
-      <path d="M12 6v6l4 2" />
-    </>
-  ),
-  settings: (
-    <>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-    </>
-  ),
-  update: (
-    <>
-      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-      <path d="m17 8-5-5-5 5M12 3v12" />
-    </>
-  ),
-  key: (
-    <>
-      <circle cx="7.5" cy="15.5" r="5.5" />
-      <path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3" />
-    </>
-  ),
-};
+const ICONS = {
+  brand: MessageSquare,
+  logout: LogOut,
+  inbox: Inbox,
+  archive: Archive,
+  trash: Trash2,
+  restore: RotateCcw,
+  filter: Filter,
+  search: Search,
+  refresh: RefreshCw,
+  chevronDown: ChevronDown,
+  close: X,
+  external: ExternalLink,
+  more: MoreHorizontal,
+  image: ImageIcon,
+  file: FileText,
+  play: Play,
+  alert: AlertTriangle,
+  check: Check,
+  feedback: MessageSquare,
+  apps: LayoutGrid,
+  users: Users,
+  link: Link2,
+  clock: Clock,
+  settings: Settings,
+  update: Upload,
+  key: KeyRound,
+} as const;
 
-export function Icon({ name, size = 18 }: { name: keyof typeof PATHS | string; size?: number }) {
-  return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-      style={{ flex: "0 0 auto" }}
-    >
-      {PATHS[name] ?? null}
-    </svg>
-  );
+export function Icon({
+  name,
+  size = 16,
+  className,
+}: {
+  name: keyof typeof ICONS | string;
+  size?: number;
+  className?: string;
+}) {
+  const Cmp = ICONS[name as keyof typeof ICONS];
+  if (!Cmp) return null;
+  return <Cmp size={size} strokeWidth={1.75} aria-hidden="true" className={cn("shrink-0", className)} />;
 }
 
-export function SectionIcon({ name }: { name: string }) {
+export function SectionIcon({ name }: { name: keyof typeof ICONS | string }) {
   return (
-    <span className="section-title-icon" aria-hidden="true">
-      <Icon name={name} size={16} />
+    <span
+      className="mr-2 inline-grid size-6 place-items-center rounded-md bg-primary/10 text-primary align-middle"
+      aria-hidden="true"
+    >
+      <Icon name={name} size={14} />
     </span>
   );
-}
-
-// ---------- 焦点约束（弹窗/抽屉共用） ----------
-
-const FOCUSABLE =
-  'a[href], button:not([disabled]), textarea, input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
-
-// 叠加弹层栈：抽屉里再开弹窗/灯箱时，只有最上层的弹层响应 Esc 与 Tab 循环。
-const trapStack: { el: HTMLElement }[] = [];
-
-function useFocusTrap(active: boolean, ref: React.RefObject<HTMLElement | null>, onEscape?: () => void) {
-  const restoreRef = useRef<HTMLElement | null>(null);
-  // onEscape 存 ref：父级重渲染导致回调身份变化时，不得重建陷阱把焦点重置回第一个元素。
-  const onEscapeRef = useRef(onEscape);
-  onEscapeRef.current = onEscape;
-  useEffect(() => {
-    if (!active) return;
-    const el = ref.current;
-    if (!el) return;
-    restoreRef.current = document.activeElement as HTMLElement | null;
-    const ctx = { el };
-    trapStack.push(ctx);
-    const focusables = () => Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE));
-    (focusables()[0] ?? el).focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (trapStack[trapStack.length - 1] !== ctx) return; // 非最上层弹层不响应
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onEscapeRef.current?.();
-        return;
-      }
-      if (e.key !== "Tab") return;
-      const list = focusables();
-      if (list.length === 0) {
-        e.preventDefault();
-        return;
-      }
-      const firstEl = list[0]!;
-      const lastEl = list[list.length - 1]!;
-      const activeEl = document.activeElement;
-      if (!el.contains(activeEl)) {
-        // 焦点逸出到弹层外（如点到不可聚焦的遮罩、toast 按钮）：拉回弹层内。
-        e.preventDefault();
-        (e.shiftKey ? lastEl : firstEl).focus();
-      } else if (e.shiftKey && activeEl === firstEl) {
-        e.preventDefault();
-        lastEl.focus();
-      } else if (!e.shiftKey && activeEl === lastEl) {
-        e.preventDefault();
-        firstEl.focus();
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      const i = trapStack.indexOf(ctx);
-      if (i !== -1) trapStack.splice(i, 1);
-      restoreRef.current?.focus?.();
-    };
-  }, [active, ref]);
 }
 
 // ---------- 表单字段 ----------
@@ -262,29 +113,125 @@ export function Field({
   label,
   hint,
   error,
+  className,
   children,
 }: {
   id: string;
   label: ReactNode;
   hint?: ReactNode;
   error?: ReactNode;
+  className?: string;
   children: (control: { id: string; "aria-describedby"?: string; "aria-invalid"?: true }) => ReactNode;
 }) {
   const describedBy = [hint ? `${id}-hint` : "", error ? `${id}-error` : ""].filter(Boolean).join(" ") || undefined;
   return (
-    <Input.Wrapper
-      className="field"
-      id={id}
-      label={label}
-      description={hint}
-      error={error}
-      descriptionProps={{ id: `${id}-hint`, className: "field-hint" }}
-      errorProps={{ id: `${id}-error`, role: "alert", className: "field-error" }}
-      inputWrapperOrder={["label", "input", "description", "error"]}
-    >
+    <div className={cn("field flex flex-col gap-1.5", className)}>
+      <Label htmlFor={id}>{label}</Label>
       {children({ id, "aria-describedby": describedBy, "aria-invalid": error ? true : undefined })}
-    </Input.Wrapper>
+      {hint && (
+        <p id={`${id}-hint`} className="field-hint text-xs leading-4 text-muted-foreground">
+          {hint}
+        </p>
+      )}
+      {error && (
+        <p id={`${id}-error`} role="alert" className="field-error text-xs font-medium leading-4 text-destructive">
+          {error}
+        </p>
+      )}
+    </div>
   );
+}
+
+// ---------- 下拉选择（安全支持空字符串选项） ----------
+
+const EMPTY_VALUE = "__empty__";
+
+export function OptionSelect({
+  value,
+  onValueChange,
+  options,
+  placeholder,
+  ariaLabel,
+  id,
+  disabled,
+  className,
+}: {
+  value: string;
+  onValueChange: (next: string) => void;
+  options: { value: string; label: string; disabled?: boolean }[];
+  placeholder?: string;
+  ariaLabel?: string;
+  id?: string;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const encoded = value === "" ? EMPTY_VALUE : value;
+  return (
+    <Select
+      value={encoded}
+      disabled={disabled}
+      onValueChange={(next) => onValueChange(next === EMPTY_VALUE ? "" : next)}
+    >
+      <SelectTrigger id={id} aria-label={ariaLabel} data-value={value} className={className}>
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((opt) => (
+          <SelectItem
+            key={opt.value === "" ? EMPTY_VALUE : opt.value}
+            value={opt.value === "" ? EMPTY_VALUE : opt.value}
+            disabled={opt.disabled}
+          >
+            {opt.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+// ---------- 响应式与弹窗焦点恢复 ----------
+
+/** 监听最小视口宽度；目录页在桌面/移动端之间只挂载一套 DOM，避免重复控件或隐藏副本。 */
+export function useMinWidth(minPx: number): boolean {
+  const query = `(min-width: ${minPx}px)`;
+  const [matches, setMatches] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia(query).matches : true,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const onChange = () => setMatches(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [query]);
+  return matches;
+}
+
+/**
+ * 在条件渲染的弹窗/确认框卸载时，把焦点还给打开它的触发元素。
+ * Radix Dialog 仅在 open 由 true→false 且组件仍挂载时自动归焦；若父组件直接卸载节点，需兜底恢复。
+ */
+function useDialogFocusRestore() {
+  const openerRef = useRef<HTMLElement | null>(null);
+  const capturedRef = useRef(false);
+  if (!capturedRef.current && typeof document !== "undefined") {
+    capturedRef.current = true;
+    const active = document.activeElement;
+    openerRef.current = active instanceof HTMLElement ? active : null;
+  }
+  useEffect(() => {
+    const opener = openerRef.current;
+    return () => {
+      window.setTimeout(() => {
+        const cur = document.activeElement;
+        const lost = !cur || cur === document.body || cur === document.documentElement;
+        if (lost && opener?.isConnected) {
+          opener.focus({ preventScroll: true });
+        }
+      }, 0);
+    };
+  }, []);
 }
 
 // ---------- 弹窗 ----------
@@ -302,37 +249,55 @@ export function Modal({
   onClose: () => void;
   wide?: boolean;
 }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useFocusTrap(true, ref, onClose);
-  return createPortal(
-    <LibraryModal.Root
-      opened
-      onClose={onClose}
-      centered
-      size={wide ? "xl" : "md"}
-      withinPortal={false}
-      returnFocus={false}
-      trapFocus={false}
-      closeOnEscape={false}
-      transitionProps={{ duration: 0 }}
-      classNames={{ inner: "overlay" }}
-    >
-      <LibraryModal.Overlay />
-      <LibraryModal.Content ref={ref} className="modal" tabIndex={-1}>
-        <LibraryModal.Header>
-          <LibraryModal.Title>{title}</LibraryModal.Title>
-        </LibraryModal.Header>
-        <LibraryModal.Body>
-          <div className="modal-body">{children}</div>
-          {actions && (
-            <Group justify="flex-end" gap="xs" mt="lg">
-              {actions}
-            </Group>
-          )}
-        </LibraryModal.Body>
-      </LibraryModal.Content>
-    </LibraryModal.Root>,
-    document.body,
+  useDialogFocusRestore();
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className={cn(wide ? "max-w-3xl" : "max-w-md")}>
+        <DialogHeader>
+          <DialogTitle>{title}</DialogTitle>
+        </DialogHeader>
+        <div className="modal-body max-h-[75dvh] overflow-y-auto text-[13px] leading-relaxed">{children}</div>
+        {actions && <DialogFooter>{actions}</DialogFooter>}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function SimpleAlertConfirmDialog({
+  title,
+  body,
+  confirmLabel,
+  danger,
+  onConfirm,
+  onClose,
+}: {
+  title: ReactNode;
+  body: ReactNode;
+  confirmLabel: string;
+  danger: boolean;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  useDialogFocusRestore();
+  return (
+    <AlertDialog open onOpenChange={(open) => !open && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogDescription asChild>
+            <div className="space-y-2 text-[13px] leading-5 text-muted-foreground">{body}</div>
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <Button type="button" variant="outline" onClick={onClose}>
+            取消
+          </Button>
+          <Button type="button" variant={danger ? "destructive" : "default"} onClick={onConfirm}>
+            {confirmLabel}
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }
 
@@ -357,36 +322,34 @@ export function ConfirmDialog({
   const [text, setText] = useState("");
   const need = requireText ?? null;
   const ok = need === null || text === need;
-  return (
-    <Modal
-      title={title}
-      onClose={onClose}
-      actions={
-        <>
-          <Button type="button" className="btn" onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            variant="filled"
-            color={danger ? "red" : "blue"}
-            type="button"
-            className={`btn ${danger ? "danger" : "primary"}`}
-            disabled={!ok}
-            title={ok ? undefined : `输入「${need}」后可确认`}
-            onClick={onConfirm}
-          >
-            {confirmLabel}
-          </Button>
-        </>
-      }
-    >
-      {body}
-      {need !== null && (
-        <div className="dialog-field">
+
+  if (need !== null) {
+    return (
+      <Modal
+        title={title}
+        onClose={onClose}
+        actions={
+          <>
+            <Button type="button" variant="outline" onClick={onClose}>
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant={danger ? "destructive" : "default"}
+              disabled={!ok}
+              title={ok ? undefined : `输入「${need}」后可确认`}
+              onClick={onConfirm}
+            >
+              {confirmLabel}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-muted-foreground">{body}</div>
+        <div className="mt-4">
           <Field id="confirm-text" label={<>输入「{need}」以确认</>}>
             {(control) => (
               <Input
-                error={control["aria-invalid"]}
                 {...control}
                 type="text"
                 value={text}
@@ -396,8 +359,19 @@ export function ConfirmDialog({
             )}
           </Field>
         </div>
-      )}
-    </Modal>
+      </Modal>
+    );
+  }
+
+  return (
+    <SimpleAlertConfirmDialog
+      title={title}
+      body={body}
+      confirmLabel={confirmLabel}
+      danger={danger}
+      onConfirm={onConfirm}
+      onClose={onClose}
+    />
   );
 }
 
@@ -429,7 +403,7 @@ export function PromptDialog({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submittingRef = useRef(false);
-  // 密码按原文提交，空格也是密码的一部分；普通文本保留原有空白校验。
+  const inputId = useId();
   const empty = inputType === "password" ? value === "" : value.trim() === "";
 
   function close() {
@@ -457,14 +431,12 @@ export function PromptDialog({
       onClose={close}
       actions={
         <>
-          <Button type="button" className="btn" disabled={submitting} onClick={close}>
+          <Button type="button" variant="outline" disabled={submitting} onClick={close}>
             取消
           </Button>
           <Button
-            variant="filled"
-            color={danger ? "red" : "blue"}
             type="button"
-            className={`btn ${danger ? "danger" : "primary"}`}
+            variant={danger ? "destructive" : "default"}
             disabled={empty || submitting}
             title={submitting ? "提交中，请稍候" : empty ? `填写${label}后可提交` : undefined}
             onClick={() => void submit()}
@@ -474,105 +446,31 @@ export function PromptDialog({
         </>
       }
     >
-      {body}
-      <div className="dialog-field">
-        <Field id="prompt-input" label={label} error={error}>
-          {(control) => (
-            <Input
-              error={control["aria-invalid"]}
-              {...control}
-              type={inputType}
-              value={value}
-              readOnly={submitting}
-              aria-busy={submitting}
-              placeholder={placeholder}
-              onChange={(e) => {
-                setValue(e.target.value);
-                setError(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  void submit();
-                }
-              }}
-              autoComplete={autoComplete}
-            />
-          )}
-        </Field>
-      </div>
+      {body && <div className="mb-3 text-muted-foreground">{body}</div>}
+      <Field id={inputId} label={label} error={error}>
+        {(control) => (
+          <Input
+            {...control}
+            type={inputType}
+            value={value}
+            readOnly={submitting}
+            aria-busy={submitting}
+            placeholder={placeholder}
+            onChange={(e) => {
+              setValue(e.target.value);
+              setError(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+            autoComplete={autoComplete}
+          />
+        )}
+      </Field>
     </Modal>
-  );
-}
-
-// ---------- 抽屉 ----------
-
-export function Drawer({
-  title,
-  children,
-  footer,
-  onClose,
-  inline = false,
-}: {
-  title: ReactNode;
-  children: ReactNode;
-  footer?: ReactNode;
-  onClose: () => void;
-  /** 宽屏分栏：在页面内静态渲染，不建遮罩、不做焦点陷阱；Esc 仍关闭（嵌套弹层优先）。 */
-  inline?: boolean;
-}) {
-  const ref = useRef<HTMLElement>(null);
-  // 内联模式不是模态层：不抢焦点、不限制 Tab；关闭后的焦点恢复由父级列表负责。
-  useFocusTrap(!inline, ref, onClose);
-  const labelId = useId();
-
-  useEffect(() => {
-    if (!inline) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      // 抽屉内的确认弹窗、图片灯箱或更多菜单打开时，Esc 先交给它们处理。
-      if (document.querySelector(".overlay, .more-menu-pop")) return;
-      onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [inline, onClose]);
-
-  const drawer = (
-    <aside
-      ref={ref}
-      className={`drawer${inline ? " inline" : ""}`}
-      role={inline ? "region" : "dialog"}
-      {...(inline ? {} : { "aria-modal": true })}
-      aria-labelledby={labelId}
-      tabIndex={inline ? undefined : -1}
-    >
-      <div className="drawer-head">
-        <h2 id={labelId}>{title}</h2>
-        <ActionIcon
-          variant="subtle"
-          color="gray"
-          type="button"
-          className="icon-btn"
-          onClick={onClose}
-          aria-label="关闭"
-        >
-          <Icon name="close" />
-        </ActionIcon>
-      </div>
-      <div className="drawer-body">{children}</div>
-      {footer && <div className="drawer-foot">{footer}</div>}
-    </aside>
-  );
-
-  if (inline) return drawer;
-  return createPortal(
-    <>
-      {/* biome-ignore lint/a11y/noStaticElementInteractions: 背景遮罩点击关闭是抽屉标准交互，键盘走 Escape */}
-      <div className="drawer-overlay" onMouseDown={onClose} />
-      {drawer}
-    </>,
-    document.body,
   );
 }
 
@@ -584,126 +482,106 @@ export interface Toast {
   text: string;
 }
 
-const ToastCtx = createContext<(kind: Toast["kind"], text: string) => void>(() => undefined);
-
 export function useToast() {
-  return useContext(ToastCtx);
+  return useCallback((kind: Toast["kind"], text: string) => {
+    if (kind === "ok") sonnerToast.success(text);
+    else if (kind === "err") sonnerToast.error(text);
+    else sonnerToast.info(text);
+  }, []);
 }
 
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  const seq = useRef(0);
-  const push = useCallback((kind: Toast["kind"], text: string) => {
-    const id = ++seq.current;
-    setToasts((prev) => [...prev, { id, kind, text }]);
-    setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 5000);
-  }, []);
-  return (
-    <ToastCtx.Provider value={push}>
-      {children}
-      {createPortal(
-        <div className="toasts" role="status" aria-live="polite">
-          {toasts.map((t) => (
-            <Notification
-              key={t.id}
-              className="toast"
-              withBorder
-              color={t.kind === "ok" ? "teal" : t.kind === "err" ? "red" : "blue"}
-              closeButtonProps={{ "aria-label": "关闭通知" }}
-              onClose={() => setToasts((prev) => prev.filter((x) => x.id !== t.id))}
-            >
-              {t.text}
-            </Notification>
-          ))}
-        </div>,
-        document.body,
-      )}
-    </ToastCtx.Provider>
-  );
+  return <>{children}</>;
 }
 
-// ---------- 空状态 / 骨架 ----------
+// ---------- 搜索 / 空状态 / 骨架 / 内联错误 ----------
 
-/** 目录页共用搜索框。清除后焦点留在输入框，便于重新查找。 */
 export function ListSearch({
   label,
   value,
   onChange,
+  className,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
+  className?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
   return (
-    <TextInput
-      className="list-search"
-      type="search"
-      leftSection={<Icon name="search" size={16} />}
-      ref={input}
-      aria-label={label}
-      placeholder={label}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      rightSectionPointerEvents="all"
-      rightSection={
-        value && (
-          <CloseButton
-            size="sm"
-            aria-label="清除搜索"
-            onClick={() => {
-              onChange("");
-              input.current?.focus();
-            }}
-          />
-        )
-      }
-    />
+    <div className={cn("relative min-w-0 flex-1", className)}>
+      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      <Input
+        ref={input}
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="pl-8 pr-7 [&::-webkit-search-cancel-button]:hidden"
+      />
+      {value && (
+        <button
+          type="button"
+          aria-label="清除搜索"
+          onClick={() => {
+            onChange("");
+            input.current?.focus();
+          }}
+          className="absolute top-1/2 right-1.5 inline-flex size-5 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <X className="size-3.5" />
+        </button>
+      )}
+    </div>
   );
 }
 
 export function EmptyState({ title, hint, action }: { title: string; hint?: string; action?: ReactNode }) {
   return (
-    <Stack align="center" gap="xs" py="xl" px="md" ta="center">
-      <ThemeIcon variant="light" size="lg" radius="xl">
-        <Icon name="inbox" />
-      </ThemeIcon>
-      <Text fw={600} size="sm">
-        {title}
-      </Text>
-      {hint && (
-        <Text c="dimmed" size="sm">
-          {hint}
-        </Text>
-      )}
-      {action}
-    </Stack>
+    <div className="flex flex-col items-center justify-center gap-2 px-4 py-10 text-center">
+      <div className="inline-flex size-10 items-center justify-center rounded-full border border-border bg-secondary text-muted-foreground">
+        <Inbox className="size-4" />
+      </div>
+      <div className="text-sm font-medium text-foreground">{title}</div>
+      {hint && <p className="max-w-md text-xs leading-5 text-muted-foreground">{hint}</p>}
+      {action && <div className="mt-1">{action}</div>}
+    </div>
   );
 }
 
 export function SkeletonRows({ rows = 5 }: { rows?: number }) {
   return (
-    <div className="skeleton-rows">
+    <div className="skeleton-rows space-y-2.5 p-4">
       {Array.from({ length: rows }, (_, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: 骨架行为静态占位，无顺序变化
-        <Skeleton key={i} height={32} radius="sm" />
+        <Skeleton key={i} className="h-9 w-full" />
       ))}
     </div>
   );
 }
 
-/** 加载失败的内联提示（保留已有内容，提供重试）。 */
 export function InlineError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <Alert color="red" role="alert" icon={<Icon name="alert" />}>
-      <Group gap="xs" justify="space-between">
+    <Alert tone="err" role="alert" className="inline-error items-center justify-between">
+      <div className="flex items-center gap-2">
+        <AlertTriangle className="size-4 shrink-0" />
         <span>{message}</span>
-        {onRetry && (
-          <Button size="xs" type="button" className="btn sm" onClick={onRetry}>
-            重试
-          </Button>
-        )}
-      </Group>
+      </div>
+      {onRetry && (
+        <Button size="sm" type="button" variant="outline" onClick={onRetry}>
+          重试
+        </Button>
+      )}
+    </Alert>
+  );
+}
+
+export function InlineOk({ message }: { message: string }) {
+  return (
+    <Alert tone="ok" role="status" className="inline-ok items-center">
+      <Check className="size-4 shrink-0" />
+      <span>{message}</span>
     </Alert>
   );
 }
@@ -717,62 +595,33 @@ export function MoreMenu({
   items: { label: string; danger?: boolean; onClick: () => void }[];
   label?: string;
 }) {
-  const [opened, setOpened] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   if (items.length === 0) return null;
   return (
-    <span className="more-menu">
-      <Menu
-        position="bottom-end"
-        width={164}
-        withinPortal
-        loop
-        opened={opened}
-        onChange={setOpened}
-        withInitialFocusPlaceholder={false}
-        menuItemTabIndex={0}
-        transitionProps={{ duration: 0 }}
-      >
-        <Menu.Target>
-          <ActionIcon
-            ref={trigger}
-            className="icon-btn"
-            variant="subtle"
-            color="gray"
-            aria-label={label}
-            onKeyDown={(event) => {
-              if (!opened && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-                event.preventDefault();
-                setOpened(true);
-              }
-            }}
-          >
-            <Icon name="more" />
-          </ActionIcon>
-        </Menu.Target>
-        <Menu.Dropdown
-          className="more-menu-pop"
-          onKeyDown={(event) => {
-            if (event.key === "Tab") {
-              setOpened(false);
-              trigger.current?.focus();
-            }
-          }}
-        >
+    <span className="more-menu inline-flex">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button ref={triggerRef} type="button" variant="ghost" size="iconSm" aria-label={label}>
+            <MoreHorizontal className="size-4" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
           {items.map((item) => (
-            <Menu.Item
+            <DropdownMenuItem
               key={item.label}
-              color={item.danger ? "red" : undefined}
-              onClick={() => {
-                trigger.current?.focus();
-                item.onClick();
+              variant={item.danger ? "destructive" : "default"}
+              onSelect={() => {
+                window.setTimeout(() => {
+                  triggerRef.current?.focus({ preventScroll: true });
+                  item.onClick();
+                }, 0);
               }}
             >
               {item.label}
-            </Menu.Item>
+            </DropdownMenuItem>
           ))}
-        </Menu.Dropdown>
-      </Menu>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </span>
   );
 }

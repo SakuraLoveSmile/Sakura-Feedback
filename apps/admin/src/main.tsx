@@ -1,27 +1,23 @@
-import { Button, createTheme, MantineProvider, Table } from "@mantine/core";
-import { StrictMode } from "react";
+import { StrictMode, useEffect } from "react";
 import { createRoot } from "react-dom/client";
+import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { useTableDensity } from "@/lib/admin-preferences";
 import App from "./App.tsx";
 import { useThemeSync } from "./theme.tsx";
-import "./admin.css";
-
-const theme = createTheme({
-  primaryColor: "blue",
-  primaryShade: { light: 7, dark: 5 },
-  defaultRadius: "md",
-  fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif',
-  components: {
-    Button: Button.extend({ defaultProps: { variant: "default" } }),
-    Table: Table.extend({ defaultProps: { verticalSpacing: "sm", horizontalSpacing: "md" } }),
-  },
-});
+import "./index.css";
 
 function Admin() {
   const scheme = useThemeSync();
+  const density = useTableDensity();
+  useEffect(() => {
+    document.documentElement.dataset.density = density;
+  }, [density]);
   return (
-    <MantineProvider theme={theme} forceColorScheme={scheme}>
+    <TooltipProvider delayDuration={300}>
       <App />
-    </MantineProvider>
+      <Toaster theme={scheme} richColors />
+    </TooltipProvider>
   );
 }
 
